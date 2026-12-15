@@ -30,6 +30,7 @@ import {
   readReviewSummary,
 } from './readCore.js';
 import { withSessionReviewExecution } from './sshReviewBackend.js';
+import { createSshPreviewReaderDeps } from './sshReviewBackendCore.js';
 import {
   getTurnChangeSets,
   listTurnChangeSets,
@@ -156,33 +157,33 @@ export function createGitReviewDeviceOpHandler(
       }
       case 'summary': {
         const sessionId = parseSessionId(payload);
-        return deps.withSessionReviewExecution(sessionId, () => deps.readReviewSummary(sessionId));
+        return deps.withSessionReviewExecution(sessionId, () => deps.readReviewSummary(sessionId, deps.panelReadDeps));
       }
       case 'commits': {
         const { sessionId, baseRef } = parseCommitsPayload(payload);
-        return deps.withSessionReviewExecution(sessionId, () => deps.readReviewCommits(sessionId, baseRef));
+        return deps.withSessionReviewExecution(sessionId, () => deps.readReviewCommits(sessionId, baseRef, deps.panelReadDeps));
       }
       case 'commit-diff': {
         const { sessionId, oid, options } = parseCommitDiffPayload(payload);
-        return deps.withSessionReviewExecution(sessionId, () => deps.readReviewCommitDiff(sessionId, oid, options));
+        return deps.withSessionReviewExecution(sessionId, () => deps.readReviewCommitDiff(sessionId, oid, options, deps.panelReadDeps));
       }
       case 'branch-diff': {
         const { sessionId, baseRef, options } = parseBranchDiffPayload(payload);
         return deps.withSessionReviewExecution(sessionId, () =>
-          deps.readReviewBranchDiff(sessionId, baseRef, options),
+          deps.readReviewBranchDiff(sessionId, baseRef, options, deps.panelReadDeps),
         );
       }
       case 'file-diff': {
         const { sessionId, request } = parseFileDiffPayload(payload);
-        return deps.withSessionReviewExecution(sessionId, () => deps.readReviewFileDiff(sessionId, request));
+        return deps.withSessionReviewExecution(sessionId, () => deps.readReviewFileDiff(sessionId, request, deps.panelReadDeps));
       }
       case 'image-preview': {
         const { sessionId, request } = parseImagePreviewPayload(payload);
-        return deps.withSessionReviewExecution(sessionId, () => deps.readReviewImagePreview(sessionId, request));
+        return deps.withSessionReviewExecution(sessionId, () => deps.readReviewImagePreview(sessionId, request, { ...deps.panelReadDeps, createRemotePreviewDeps: createSshPreviewReaderDeps }));
       }
       case 'markdown-preview': {
         const { sessionId, request } = parseMarkdownPreviewPayload(payload);
-        return deps.withSessionReviewExecution(sessionId, () => deps.readReviewMarkdownPreview(sessionId, request));
+        return deps.withSessionReviewExecution(sessionId, () => deps.readReviewMarkdownPreview(sessionId, request, { ...deps.panelReadDeps, createRemotePreviewDeps: createSshPreviewReaderDeps }));
       }
       default:
         return null;

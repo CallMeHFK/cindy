@@ -47,13 +47,16 @@ export class GitContextService {
   private readonly lastSnapshot = new Map<string, GitHeadInfo | null>();
   private readonly onChanged: (snapshot: GitContextSnapshot) => void;
   private readonly subscribeFn: GitWatchSubscribeFn;
+  private readonly unwatchGraceMs: number;
 
   constructor(opts: {
     onChanged: (snapshot: GitContextSnapshot) => void;
     subscribeFn?: GitWatchSubscribeFn;
+    unwatchGraceMs?: number;
   }) {
     this.onChanged = opts.onChanged;
     this.subscribeFn = opts.subscribeFn ?? defaultSubscribeFn;
+    this.unwatchGraceMs = opts.unwatchGraceMs ?? UNWATCH_GRACE_MS;
   }
 
   async get(workdir: string): Promise<GitContextSnapshot> {
@@ -99,7 +102,7 @@ export class GitContextService {
     entry.graceTimer = setTimeout(() => {
       entry.graceTimer = null;
       void this.teardownIfIdle(key, entry);
-    }, UNWATCH_GRACE_MS);
+    }, this.unwatchGraceMs);
     entry.graceTimer.unref?.();
   }
 

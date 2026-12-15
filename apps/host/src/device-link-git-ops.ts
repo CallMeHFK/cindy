@@ -47,7 +47,6 @@ export interface HostDeviceLinkGitOpsDeps {
 export interface HostDeviceLinkGitOpsHandle {
   releaseController(controllerDeviceId: string): void;
   releaseAllControllers(keep?: (controllerDeviceId: string) => boolean): void;
-  drain(): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -205,9 +204,8 @@ export function registerHostDeviceLinkGitOps(deps: HostDeviceLinkGitOpsDeps): Ho
   return {
     releaseController: gitContext.releaseController,
     releaseAllControllers: gitContext.releaseAllControllers,
-    drain: () => branchSync.drain(),
     async dispose() {
-      await Promise.allSettled([gitContext.dispose(), branchSync.drain()]);
+      await gitContext.dispose();
     },
   };
 }

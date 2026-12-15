@@ -170,6 +170,8 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
     workdir: string;
     released: boolean;
   }
+  const GIT_CONTEXT_CONSUMER = 'git-context-core';
+
   const controllerWatches = new Map<string, Map<string, ControllerWatchToken[]>>();
   let ownerEpoch = 0;
   let disposed = false;
@@ -203,7 +205,7 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
     if (token.released) return;
     token.released = true;
     if (callUnwatch) {
-      void service.unwatch(token.workdir).catch(() => undefined);
+      void service.unwatch(token.workdir, GIT_CONTEXT_CONSUMER).catch(() => undefined);
     }
   }
 
@@ -277,21 +279,21 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
         const scope = deps.watchOwnerScope.capture();
         if (!deps.watchOwnerScope.isCurrent(scope)) return;
         watchedScopes.set(key, scope);
-        await service.watch(key);
+        await service.watch(key, GIT_CONTEXT_CONSUMER);
         // If invalidateOwnerWatches()/dispose() ran while `service.watch` awaited,
         // `service.dispose()` already tore down our entry; avoid calling `unwatch`
         // on a replacement watch registered by the next account for the same dir.
         if (epoch === ownerEpoch && !deps.watchOwnerScope.isCurrent(scope)) {
           if (watchedScopes.get(key) === scope) watchedScopes.delete(key);
-          await service.unwatch(key).catch(() => undefined);
+          await service.unwatch(key, GIT_CONTEXT_CONSUMER).catch(() => undefined);
         }
         return;
       }
-      await service.watch(key);
+      await service.watch(key, GIT_CONTEXT_CONSUMER);
     },
     async unwatch(workdir: unknown): Promise<void> {
       const dir = requireString(workdir, 'workdir');
-      await service.unwatch(dir);
+      await service.unwatch(dir, GIT_CONTEXT_CONSUMER);
     },
     /**
      * Controller-isolated watch with single-release tokens so remote controllers
@@ -323,7 +325,7 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
       list.push(token);
 
       try {
-        await service.watch(key);
+        await service.watch(key, GIT_CONTEXT_CONSUMER);
       } catch (error) {
         removeControllerToken(controllerId, key, token);
         releaseControllerToken(token, false);
@@ -352,7 +354,7 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
       if (map.size === 0) controllerWatches.delete(controllerId);
       if (!token.released) {
         token.released = true;
-        await service.unwatch(key);
+        await service.unwatch(key, GIT_CONTEXT_CONSUMER);
       }
     },
     releaseController,

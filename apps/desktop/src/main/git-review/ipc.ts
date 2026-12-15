@@ -26,6 +26,7 @@ import {
   resolveReviewOpenTarget,
 } from './readCore.js';
 import { resolveReviewScope } from './scopeResolver.js';
+import { panelReadDeps } from './readCore.js';
 import { createSshPreviewReaderDeps, withSessionReviewExecution } from './sshReviewBackend.js';
 import { readSvnStatus, readSvnDiffs } from './svnReader.js';
 import { readStatus } from './statusReader.js';
@@ -89,12 +90,7 @@ const defaultGitReviewDeps: GitReviewDeps = {
   readDiffs,
 };
 
-export const panelReadDeps: GitReviewDeps = {
-  resolveScope: id => resolveReviewScope(id, undefined, 'git-and-svn'),
-  readStatus: scope => scope.vcs === 'svn' ? readSvnStatus(scope) : readStatus(scope),
-  readDiffs: (scope, status, options) => scope.vcs === 'svn'
-    ? readSvnDiffs(scope, status, options) : readDiffs(scope, status, options),
-};
+export { panelReadDeps };
 
 type GitReviewIpcOptions = Pick<GitReviewDeps, 'isSessionRunning'> & {
   hostClientMode?: boolean;

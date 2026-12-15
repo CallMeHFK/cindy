@@ -3,14 +3,15 @@ import { promises as fs } from 'node:fs';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { isSafeBranchBaseRef, readBranchDiff, readBranchFileDiff } from './branchReader.js';
 import { listBranchCommits, readCommitDiff, readCommitFileDiff } from './commitReader.js';
-import { readCappedFileDiff } from './diffReader.js';
+import { readCappedFileDiff, readDiffs } from './diffReader.js';
 import { RepoContainedPathError, resolveRepoContainedRealPath } from './fsPathGuard.js';
 import { isSafeGitObjectOid, isSafeGitPath, normalizeGitDiffIndexOid } from './gitPath.js';
 import { readImagePreview } from './imageReader.js';
 import { readMarkdownPreview } from './markdownReader.js';
 import type { SshPreviewReaderDeps } from './sshReviewBackendCore.js';
-import { readFileStatus } from './statusReader.js';
-import { readSvnFileDiff } from './svnReader.js';
+import { readFileStatus, readStatus } from './statusReader.js';
+import { resolveReviewScope } from './scopeResolver.js';
+import { readSvnFileDiff, readSvnDiffs, readSvnStatus } from './svnReader.js';
 import type {
   FileDiff,
   GitReviewDeps,
@@ -32,6 +33,13 @@ import type {
 } from './types.js';
 
 export type ReviewScopeDeps = Pick<GitReviewDeps, 'resolveScope'>;
+
+export const panelReadDeps: GitReviewDeps = {
+  resolveScope: id => resolveReviewScope(id, undefined, 'git-and-svn'),
+  readStatus: scope => scope.vcs === 'svn' ? readSvnStatus(scope) : readStatus(scope),
+  readDiffs: (scope, status, options) => scope.vcs === 'svn'
+    ? readSvnDiffs(scope, status, options) : readDiffs(scope, status, options),
+};
 
 export interface ReviewPreviewDeps extends ReviewScopeDeps {
   createRemotePreviewDeps: (scope: ReviewScope) => SshPreviewReaderDeps;

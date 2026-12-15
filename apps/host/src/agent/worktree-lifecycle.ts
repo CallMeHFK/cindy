@@ -32,7 +32,6 @@ import { detectCwdForHostRead } from '../../../desktop/src/main/worktree/detectC
 import { inventoryWorktree as inventoryWorktreeDirect } from '../../../desktop/src/main/worktree/recoveryArchiveIO.js';
 import {
   getWorktreeRestoreStatus,
-  hasUnsupportedEncryptedWorktreeRecovery,
   restoreWorktreeForSession,
 } from '../../../desktop/src/main/worktree/restore.js';
 import { configureRestoreRecoveryPorts } from '../../../desktop/src/main/worktree/restoreRecoveryPorts.js';
@@ -571,15 +570,9 @@ export function createHostWorktreeLifecycle(
       return options.assertWriteAllowed ? withWorktreeGitAdmission(options.assertWriteAllowed, run) : run();
     },
     async getRestoreStatus(sessionId: string) {
-      if (await hasUnsupportedEncryptedWorktreeRecovery(sessionId)) {
-        throwIpcError('UNSUPPORTED_CAPABILITY', 'Legacy encrypted worktree recovery requires the desktop app');
-      }
       return getWorktreeRestoreStatus(sessionId);
     },
     async restoreForSession(sessionId: string) {
-      if (await hasUnsupportedEncryptedWorktreeRecovery(sessionId)) {
-        throwIpcError('UNSUPPORTED_CAPABILITY', 'Legacy encrypted worktree recovery requires the desktop app');
-      }
       ensureWriteEntry();
       try {
         return await legacyRuntimeGuard(async (isHeld) => {
