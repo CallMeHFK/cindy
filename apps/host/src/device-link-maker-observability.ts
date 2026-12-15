@@ -86,7 +86,7 @@ export interface HostMakerObservabilityPorts {
   createSideChat?(
     sourceSessionId: string,
     childId: string | undefined,
-    options: { assertCurrent: () => Promise<void>; beforeNativeWrite: () => Promise<void> },
+    beforeMutation: () => void,
   ): Promise<Session>;
   finishSideChatArchive?(sessionId: string, assertCurrent: () => Promise<void>): Promise<void>;
 }
@@ -347,11 +347,7 @@ export function registerHostMakerObservabilityChannels(
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Side chat creation is unavailable');
     }
     try {
-      const check = async () => { assertAccess(); };
-      const session = await ports.createSideChat(sid, childId, {
-        assertCurrent: check,
-        beforeNativeWrite: check,
-      });
+      const session = await ports.createSideChat(sid, childId, () => { assertAccess(); });
       assertAccess();
       ctx.publish?.({ type: 'session_created', sessionId: session.id, session });
       return session;

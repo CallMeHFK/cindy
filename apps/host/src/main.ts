@@ -6082,7 +6082,7 @@ function startDeviceLink(): void {
       compactInput: (id, createOpts, opts, beforeMutation) =>
         inputQueue.compact(id, createOpts, opts, beforeMutation),
       assertReviewSettingsUnlocked: id => runtimeSelection.assertReviewSettingsUnlocked(id),
-      createSideChat: (sourceSessionId, childId, options) => hostFork.createSideChat(sourceSessionId, childId, options),
+      createSideChat: (sourceSessionId, childId, beforeMutation) => hostFork.createSideChat(sourceSessionId, childId, beforeMutation),
       finishSideChatArchive: async (sessionId, assertCurrent) => {
         await agentGraph?.maker.closeSession(sessionId);
         interactions.detach(sessionId, 'session_closed');
