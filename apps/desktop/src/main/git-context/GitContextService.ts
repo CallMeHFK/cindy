@@ -76,7 +76,7 @@ export class GitContextService {
         existing.graceTimer = null;
         log.debug('watch revived within grace', { workdir: key });
       }
-      await existing.starting;
+      void existing.starting?.catch(() => undefined);
       return;
     }
     const entry: WatchEntry = {

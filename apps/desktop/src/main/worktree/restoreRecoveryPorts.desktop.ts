@@ -1,9 +1,3 @@
-/**
- * Desktop assembly for worktree restore recovery ports (`restoreRecoveryPorts.ts`).
- *
- * Each port forwards at call time (architecture-invariants §5) so Desktop tests
- * mocking `recoveryArchive` or `legacyRuntimeGuard` remain effective.
- */
 
 import { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard.js';
 import {

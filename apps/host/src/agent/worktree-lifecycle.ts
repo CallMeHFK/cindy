@@ -63,6 +63,8 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { withWorktreeGitAdmission } from '../../../desktop/src/main/worktree/gitExec.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from './provisional-session-commit.js';
 import { createWorktreeBrowseReads } from './worktree-browse.js';
+import { isGhostSkillProjectionBoundaryStableForOwner } from '../../../desktop/src/main/authBoundaryQuarantine.js';
+import { reconcileHostSkillProjectionOwner } from './skill-projection-owner.js';
 import { captureRecordRecycle, type RecordRecycleSources } from './wave4/recordRecycle.js';
 import { isPackagedWorktreeClient, restoreHostWorktree, withWindowsWorktreeGuard } from './worktree-restore.js';
 import { readHostWorktreeRecycleRecords, readHostWorktreeRestoreStatus } from './worktree-restore-status.js';
@@ -195,6 +197,19 @@ export function createHostWorktreeLifecycle(
   };
 
   const browse = createWorktreeBrowseReads(profileDir);
+
+  const legacyEncryptedRecovery = async (sessionId: string): Promise<boolean> => {
+    const db = getDbClient();
+    if (!db?.drizzle) return false;
+    const row = db.drizzle.select({ worktreePath: sessions.worktreePath })
+      .from(sessions).where(eq(sessions.id, sessionId)).get();
+    const registered = readWorktreesForRead(profileDir).find(entry => entry.sessionId === sessionId)?.path ?? null;
+    const worktreePath = registered ?? row?.worktreePath ?? null;
+    if (!worktreePath || !parseManagedWorktreePath(worktreePath)) return false;
+    const checkout = await physicalWorktreeKey(worktreePath).catch(() => worktreePath);
+    const { record } = await readHostWorktreeRecycleRecords(profileDir, checkout, sessionId);
+    return Boolean(record?.archive);
+  };
 
   const findManagedWorktreeRoot = (candidatePath: string): string | null => {
     try {
@@ -566,10 +581,55 @@ export function createHostWorktreeLifecycle(
       return options.assertWriteAllowed ? withWorktreeGitAdmission(options.assertWriteAllowed, run) : run();
     },
     async getRestoreStatus(sessionId: string) {
-      throwIpcError('UNSUPPORTED_CAPABILITY', 'Worktree restore status is not available on this Host yet');
+      if (await legacyEncryptedRecovery(sessionId)) {
+        throwIpcError('UNSUPPORTED_CAPABILITY', 'Legacy encrypted worktree recovery requires the desktop app');
+      }
+      const client = getCurrentDbClientSnapshot();
+      const owner = getActiveDataOwnerPushStamp();
+      const liveScope = await readOwnerWorktreeScope(client);
+      return readHostWorktreeRestoreStatus(profileDir, sessionId, {
+        scope: liveScope,
+        owner,
+        budget: createReadOnlyGitBudget(),
+        checkoutAdmission: registry => browse.checkoutAdmission({ scope: liveScope, owner }, registry),
+      });
     },
     async restoreForSession(sessionId: string) {
-      throwIpcError('UNSUPPORTED_CAPABILITY', 'Worktree restore is not available on this Host yet');
+      if (await legacyEncryptedRecovery(sessionId)) {
+        throwIpcError('UNSUPPORTED_CAPABILITY', 'Legacy encrypted worktree recovery requires the desktop app');
+      }
+      ensureWriteEntry();
+      try {
+        return await legacyRuntimeGuard(async isHeld => {
+          if (!isHeld()) {
+            return { ok: false, reason: 'git-error' as const, detail: 'Windows packaged instance barrier is not held' };
+          }
+          const owner = getActiveDataOwnerPushStamp();
+          const ownerId = owner.dataOwnerId;
+          if (!ownerId) throwIpcError('PRECONDITION_FAILED', 'Host account is not ready');
+          if (!isGhostSkillProjectionBoundaryStableForOwner(ownerId)) {
+            await reconcileHostSkillProjectionOwner({ userDataDir: profileDir, ownerId });
+          }
+          const client = getCurrentDbClientSnapshot();
+          const assertCurrent = () => {
+            if (getCurrentDbClientSnapshot() !== client || getActiveDataOwnerPushStamp().dataOwnerId !== ownerId) {
+              throwIpcError('OWNER_CHANGED', 'Worktree request belongs to an inactive account');
+            }
+          };
+          const result = await restoreHostWorktree(profileDir, sessionId, ownerId, async () => {
+            const liveScope = await readOwnerWorktreeScope(getCurrentDbClientSnapshot());
+            return {
+              scope: liveScope,
+              owner,
+              budget: createReadOnlyGitBudget(),
+              checkoutAdmission: registry => browse.checkoutAdmission({ scope: liveScope, owner }, registry),
+            };
+          }, assertCurrent);
+          return result.ok ? { ok: true as const, snapshotApplied: result.snapshotApplied } : result;
+        });
+      } catch (error) {
+        return { ok: false, reason: 'git-error' as const, detail: error instanceof Error ? error.message : String(error) };
+      }
     },
     reclaimFailedCreate: (...[sessionId, locator, options]: Parameters<typeof reclaimFailedCreateResidue>) =>
       withWorktreeGitAdmission(options.assertWriteAllowed,

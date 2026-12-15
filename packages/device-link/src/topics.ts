@@ -144,6 +144,7 @@ const ACCOUNT_CHANNELS: ReadonlySet<string> = new Set([
   COMPOSER_DRAFT_CHANGED_CHANNEL,
   'maker:model-favorites:changed',
   'maker:new-maker-worktree-branch:changed',
+  'git-context:changed',
   'learn:event',
   'sidebar-settings:project-order-changed',
   'sidebar-settings:project-imports-changed',

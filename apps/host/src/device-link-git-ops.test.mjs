@@ -1,20 +1,3 @@
-/**
- * Test value (engineering-conventions §3.2):
- * - Production entry & observable outcome: drives real `createHostDeviceLink` +
- *   `registerHostDeviceLinkGitOps` + `createHostWorktreeLifecycle` over loopback
- *   `startClassicDeviceLinkRelay` and real `DeviceLinkClient` controllers, covering
- *   `git-review:remote-op`, `git-context:{get,get-for-session,watch,unwatch}` +
- *   `git-context:changed` push, and `worktree:{branch-sync-status,sync-branch,restore-status,restore-for-session}`.
- * - Rule / contract basis: architecture-invariants §5 (Electron-free Host cores),
- *   coexistence plan A (`profileHold` allows read ops and refuses write ops),
- *   and Desktop wire compatibility (`git-review/device-op.ts`, `git-context/ipc.ts`, `worktree/index.ts`).
- * - Coverage gap: `device-link.test.mjs` only covers the 7 previously-wired worktree
- *   channels and does not exercise `git-review:remote-op`, `git-context:*` watch/push/cleanup,
- *   or worktree branch-sync & restore channels on the Node Host.
- * - Minimal failing input & tier: unit tier (`apps/host` node:test) with one isolated
- *   temp git repository smoke fixture (`os.tmpdir()` + `GIT_CONFIG_GLOBAL`), fake watcher
- *   injection for deterministic HEAD pushes/cleanup, plus a pure-Node `fs.watch` smoke.
- */
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -63,7 +46,6 @@ const waitFor = async (condition, label = 'condition') => {
   const deadline = Date.now() + 5_000;
   while (!condition()) {
     if (Date.now() > deadline) throw new Error(`Timed out waiting for ${label}`);
-    // real-wait: poll loopback WebSocket relay frames and OS fs.watch delivery
     await new Promise((resolve) => setTimeout(resolve, 15));
   }
 };
@@ -93,10 +75,7 @@ function createTempGitFixture(rootDir) {
   fs.writeFileSync(path.join(repoDir, 'hello.txt'), 'line 1\n');
   runGit(repoDir, ['add', 'hello.txt'], gitGlobalConfig);
   runGit(repoDir, ['commit', '-m', 'initial commit'], gitGlobalConfig);
-  // Create a managed worktree branch `cindy/wt-restore` whose directory does not exist yet
-  // so `worktree:restore-status` and `worktree:restore-for-session` can be tested cleanly.
   runGit(repoDir, ['branch', 'cindy/wt-restore', 'main'], gitGlobalConfig);
-  // Leave an unstaged edit on the main repo for `git-review:remote-op`.
   fs.writeFileSync(path.join(repoDir, 'hello.txt'), 'line 1\nline 2\n');
   return {
     repoDir: fs.realpathSync(repoDir),
@@ -168,8 +147,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   ]);
   setCurrentDbClient(db, 'host-git-ops-owner');
 
-  // Seed a legacy encrypted recovery archive journal entry (written by older Desktop clients).
-  // Node Host must not advertise `restorable` for it and must preserve it intact for Desktop.
   const legacyRecord = await newRecycleRecord({
     sessionId: 'sess-legacy-archive',
     name: 'wt-legacy-archive',
@@ -201,7 +178,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   };
   await writeRecycleRecord(legacyRecord);
 
-  // Controllable watcher double for deterministic HEAD push and cleanup verification.
   const activeWatchers = new Map();
   let subscribeCalls = 0;
   let unsubscribeCalls = 0;
@@ -314,7 +290,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   const ctrlA = await openController('ctrl-a');
   const ctrlB = await openController('ctrl-b');
 
-  // ── 1. git-review:remote-op ────────────────────────────────────────────────
   const summaryRes = await ctrlA.client.invoke('host', {
     channel: GIT_REVIEW_REMOTE_OP_CHANNEL,
     args: [{ op: 'summary', payload: { sessionId: 'sess-local' } }],
@@ -333,7 +308,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   assert.equal(dataRes.result.result.scope.branch, 'main');
   assert.equal(dataRes.result.result.diffs.unstaged[0].path, 'hello.txt');
 
-  // Write ops must be deterministically rejected by git-review:remote-op.
   const writeOpRes = await ctrlA.client.invoke('host', {
     channel: GIT_REVIEW_REMOTE_OP_CHANNEL,
     args: [{ op: 'commit', payload: { sessionId: 'sess-local', message: 'nope' } }],
@@ -341,7 +315,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   assert.equal(writeOpRes.ok, true);
   assert.deepEqual(writeOpRes.result, { ok: false, message: 'unknown op: commit' });
 
-  // Invalid pathspec surfaces [INVALID_PARAMS].
   const badPathRes = await ctrlA.client.invoke('host', {
     channel: GIT_REVIEW_REMOTE_OP_CHANNEL,
     args: [{ op: 'file-diff', payload: { sessionId: 'sess-local', source: 'unstaged', path: '../escape' } }],
@@ -349,7 +322,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   assert.equal(badPathRes.ok, false);
   assert.match(badPathRes.error.message, /\[INVALID_PARAMS\]/);
 
-  // SSH sessions degrade cleanly without Electron SSH backend.
   const sshReviewRes = await ctrlA.client.invoke('host', {
     channel: GIT_REVIEW_REMOTE_OP_CHANNEL,
     args: [{ op: 'summary', payload: { sessionId: 'sess-ssh' } }],
@@ -360,7 +332,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
     message: 'SSH workspace review is unavailable on the controlled device',
   });
 
-  // ── 2. git-context:* + git-context:changed push + cleanup ──────────────────
   const ctxGet = await ctrlA.client.invoke('host', {
     channel: 'git-context:get',
     args: [repoDir],
@@ -378,7 +349,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   assert.equal(ctxNonGit.ok, true);
   assert.deepEqual(ctxNonGit.result, { workdir: path.resolve(nonGitDir), head: null });
 
-  // Controller-supplied workingDir must be ignored in favor of Host's authoritative DB row.
   const ctxSession = await ctrlA.client.invoke('host', {
     channel: 'git-context:get-for-session',
     args: [{ sessionId: 'sess-local', workingDir: nonGitDir }],
@@ -404,7 +374,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   assert.equal(ctxSsh.ok, true);
   assert.deepEqual(ctxSsh.result, { workdir: null, head: null, source: null });
 
-  // Both controllers watch the same repo; verify HEAD change pushes `git-context:changed`.
   assert.equal(
     (await ctrlA.client.invoke('host', { channel: 'git-context:watch', args: [repoDir] })).ok,
     true,
@@ -415,7 +384,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   );
   assert.equal(subscribeCalls, 1);
 
-  // Switch HEAD in the repo and notify the fake watcher; expect `git-context:changed` push.
   const gitDir = path.join(repoDir, '.git');
   const headPath = path.join(gitDir, 'HEAD');
   runGit(repoDir, ['checkout', '-b', 'feature/host-git'], gitGlobalConfig);
@@ -432,7 +400,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
     'git-context:changed push to ctrl-a',
   );
 
-  // Extra unwatch from ctrl-b must NOT cancel ctrl-a's active watch.
   assert.equal(
     (await ctrlB.client.invoke('host', { channel: 'git-context:unwatch', args: [repoDir] })).ok,
     true,
@@ -443,7 +410,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   );
   assert.equal(unsubscribeCalls, 0);
 
-  // Switch back to main while ctrl-a still holds its watch.
   runGit(repoDir, ['checkout', 'main'], gitGlobalConfig);
   activeWatchers.get(path.resolve(gitDir)).emit(headPath);
   await waitFor(
@@ -457,14 +423,8 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
     'git-context:changed push back to main',
   );
 
-  // ── 3. Worktree remaining 4 channels + profileHold coexistence plan A ─────
-  // Activate profileHold: pure `.git/HEAD` reads (`git-context:*`) stay allowed, while
-  // channels that spawn `git` or touch shared worktree stores (`git-review:remote-op`,
-  // `worktree:branch-sync-status`, `worktree:restore-status`, `worktree:sync-branch`,
-  // `worktree:restore-for-session`) MUST refuse with [PRECONDITION_FAILED].
   held = releaseFailure();
 
-  // Pure `.git/HEAD` read stays allowed while held.
   const heldGitCtx = await ctrlA.client.invoke('host', {
     channel: 'git-context:get',
     args: [repoDir],
@@ -472,7 +432,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   assert.equal(heldGitCtx.ok, true);
   assert.equal(heldGitCtx.result.head.branch, 'main');
 
-  // `git-context:get-for-session` MUST refuse while held (`worktreeStore.get()` / `detectCwd()`).
   const heldGitCtxSession = await ctrlA.client.invoke('host', {
     channel: 'git-context:get-for-session',
     args: [{ sessionId: 'sess-local', workingDir: repoDir }],
@@ -480,7 +439,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   assert.equal(heldGitCtxSession.ok, false);
   assert.match(heldGitCtxSession.error.message, /\[PRECONDITION_FAILED\]/);
 
-  // `git-review:remote-op` MUST refuse while held (spawns `git status` / `gitExec`).
   const heldReviewRefused = await ctrlA.client.invoke('host', {
     channel: GIT_REVIEW_REMOTE_OP_CHANNEL,
     args: [{ op: 'summary', payload: { sessionId: 'sess-local' } }],
@@ -488,7 +446,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   assert.equal(heldReviewRefused.ok, false);
   assert.match(heldReviewRefused.error.message, /\[PRECONDITION_FAILED\]/);
 
-  // `worktree:branch-sync-status` MUST refuse while held (can refresh index / write merge-tree objects).
   const syncStatusHeldRefused = await ctrlA.client.invoke('host', {
     channel: 'worktree:branch-sync-status',
     args: [{ baseRepo: repoDir, branch: 'main' }],
@@ -496,7 +453,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   assert.equal(syncStatusHeldRefused.ok, false);
   assert.match(syncStatusHeldRefused.error.message, /\[PRECONDITION_FAILED\]/);
 
-  // `worktree:restore-status` MUST refuse while held (can trigger `safe.directory` / `worktrees.json.bak` recovery).
   const restoreStatusHeldRefused = await ctrlA.client.invoke('host', {
     channel: 'worktree:restore-status',
     args: ['sess-restore'],
@@ -504,7 +460,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   assert.equal(restoreStatusHeldRefused.ok, false);
   assert.match(restoreStatusHeldRefused.error.message, /\[PRECONDITION_FAILED\]/);
 
-  // Write ops while held MUST be refused with [PRECONDITION_FAILED] holdError.
   const syncHeldRefused = await ctrlA.client.invoke('host', {
     channel: 'worktree:sync-branch',
     args: [{ baseRepo: repoDir, branch: 'main' }],
@@ -519,7 +474,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   assert.equal(restoreHeldRefused.ok, false);
   assert.match(restoreHeldRefused.error.message, /\[PRECONDITION_FAILED\]/);
 
-  // Lift hold: git-review, restore-status, branch-sync-status, sync-branch, and restore-for-session now execute.
   held = null;
 
   const restoreStatusEmpty = await ctrlA.client.invoke('host', {
@@ -537,8 +491,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
     result: { state: 'restorable', worktreePath: restorableWorktreePath, hasSnapshot: false },
   });
 
-  // Legacy encrypted recovery archives must NOT be advertised as restorable on Node Host
-  // and must remain intact on disk for Desktop recovery.
   const legacyStatus = await ctrlA.client.invoke('host', {
     channel: 'worktree:restore-status',
     args: ['sess-legacy-archive'],
@@ -561,7 +513,6 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   assert.equal(badBranchStatus.ok, false);
   assert.match(badBranchStatus.error.message, /\[INVALID_PARAMS\]/);
 
-  // Legacy encrypted archive restore refuses without modifying or deleting the journal record.
   const legacyRestoreRefused = await ctrlA.client.invoke('host', {
     channel: 'worktree:restore-for-session',
     args: ['sess-legacy-archive'],
@@ -602,17 +553,11 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
     result: { state: 'present', worktreePath: restorableWorktreePath, hasSnapshot: false },
   });
 
-  // ── 4. Permanent link-close releases Host Git watches while transport-timeout retains them ──
-  // ctrl-a still holds the sole active watch on repoDir.
-  // A transient `transport-timeout` link-close must NOT drop Host-side Git watches.
   assert.equal(unsubscribeCalls, 0);
   ctrlA.client.closeLink('host', 'transport-timeout');
-  // real-wait: let the loopback WebSocket relay deliver transport-timeout and confirm no unsubscribe runs
   await new Promise((resolve) => setTimeout(resolve, 40));
   assert.equal(unsubscribeCalls, 0);
 
-  // An explicit permanent `user` link-close (while ctrl-a stays online on the relay)
-  // MUST release ctrl-a's Git watches immediately without waiting for host.stop().
   ctrlA.client.closeLink('host', 'user');
   await waitFor(() => unsubscribeCalls === 1, 'permanent link-close unsubscribes git watcher');
   assert.equal(activeWatchers.size, 0);
@@ -637,17 +582,13 @@ test('createHostNodeGitWatchSubscribe observes HEAD updates and closes cleanly o
   );
   t.after(() => sub.unsubscribe());
 
-  // real-wait: allow the OS fs.watch backend (especially macOS FSEvents) to attach before mutating HEAD
   await new Promise((resolve) => setTimeout(resolve, 30));
 
-  // Git updates HEAD atomically via lockfile rename (HEAD.lock -> HEAD),
-  // which triggers directory events across macOS kqueue/FSEvents, Linux inotify, and Windows.
   const headLock = path.join(dir, 'HEAD.lock');
   fs.writeFileSync(headLock, 'ref: refs/heads/feat/watch\n');
   fs.renameSync(headLock, headFile);
   await waitFor(() => seen.includes(path.resolve(headFile)), 'fs.watch HEAD event');
   await sub.unsubscribe();
-  // Idempotent second unsubscribe should not throw.
   await sub.unsubscribe();
 });
 
@@ -700,7 +641,6 @@ test('git-context watcher refcounts release on controller disconnect and in-flig
       fn,
     );
 
-  // Controller A and B both watch; releasing A keeps the subscription active for B.
   await asController('ctrl-a', () => registry.dispatch('git-context:watch', [dir]));
   await asController('ctrl-b', () => registry.dispatch('git-context:watch', [dir]));
   assert.equal(subscribes, 1);
@@ -709,14 +649,11 @@ test('git-context watcher refcounts release on controller disconnect and in-flig
   t.mock.timers.tick(2_000);
   assert.equal(unsubscribes, 0);
 
-  // Releasing all except an unrelated peer tears down B's watcher after grace without dispose().
   gitOps.releaseAllControllers((id) => id === 'ctrl-other');
   t.mock.timers.tick(2_000);
   await Promise.resolve();
   assert.equal(unsubscribes, 1);
 
-  // Regression: if controller C disconnects while `watch` is awaiting subscribe AND controller D
-  // also watches the same workdir, C's refcount must settle strictly once (never stealing D's ref).
   blockNextSubscribe = true;
   const subscribeStarted = new Promise((resolve) => {
     notifySubscribeStarted = resolve;
@@ -732,7 +669,6 @@ test('git-context watcher refcounts release on controller disconnect and in-flig
   assert.equal(subscribes, 2);
   assert.equal(unsubscribes, 1, 'disconnecting ctrl-c mid-flight must not steal ctrl-d watch refcount');
 
-  // Releasing ctrl-d now drops the last refcount and tears down cleanly.
   gitOps.releaseController('ctrl-d');
   t.mock.timers.tick(2_000);
   await Promise.resolve();
@@ -745,7 +681,6 @@ test('createHostLegacyWorktreeRuntimeGuard enforces Windows packaged-instance ba
   let released = 0;
   let heldState = true;
 
-  // On win32: acquires barrier with profileDir + BRAND_IDENTITY.executableName, is reentrant for nested calls, releases once in finally.
   const winGuard = createHostLegacyWorktreeRuntimeGuard(profileDir, {
     platform: 'win32',
     acquireBarrier: async (opts) => {
@@ -761,7 +696,6 @@ test('createHostLegacyWorktreeRuntimeGuard enforces Windows packaged-instance ba
   let observedHeld = false;
   const outcome = await winGuard(async (isHeld) => {
     observedHeld = isHeld();
-    // Nested acquisition (e.g. restoreForSession -> restoreRecordedWorktree) reuses active lease without double-acquiring.
     const nestedHeld = await winGuard(async (innerIsHeld) => innerIsHeld());
     assert.equal(nestedHeld, true);
     heldState = false;
@@ -773,7 +707,6 @@ test('createHostLegacyWorktreeRuntimeGuard enforces Windows packaged-instance ba
   assert.deepEqual(calls, [{ userDataDir: profileDir, programName: BRAND_IDENTITY.executableName }]);
   assert.equal(released, 1);
 
-  // On win32: if barrier acquisition fails (occupied by older packaged Desktop), refuses recovery without running task.
   let taskRan = false;
   const blockedGuard = createHostLegacyWorktreeRuntimeGuard(profileDir, {
     platform: 'win32',
@@ -790,8 +723,6 @@ test('createHostLegacyWorktreeRuntimeGuard enforces Windows packaged-instance ba
   );
   assert.equal(taskRan, false);
 
-  // Full `restoreForSession` branch/stash fallback path (no recycle journal) must ALSO fail closed
-  // under the Windows legacy barrier without running git worktree mutations.
   const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-win-guard-')));
   t.after(() => {
     clearCurrentDbClient();
@@ -815,7 +746,6 @@ test('createHostLegacyWorktreeRuntimeGuard enforces Windows packaged-instance ba
   assert.match(fallbackBlocked.detail ?? '', /legacy packaged instance 42/);
   assert.equal(fs.existsSync(missingWorktreePath), false, 'blocked Windows barrier must not recreate worktree');
 
-  // On non-win32: does not invoke Windows barrier and runs task with isHeld() === true.
   let nonWinBarrierCalled = false;
   const posixGuard = createHostLegacyWorktreeRuntimeGuard(profileDir, {
     platform: 'darwin',

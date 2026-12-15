@@ -57,11 +57,6 @@ export function setUsageWidgetSnapshotReader(reader: typeof readUsageWidgetSnaps
 }
 
 const controllerReleasedListeners = new Set<(peer?: string) => void>();
-/**
- * Subscribe to permanent Device Link controller release notifications on Desktop
- * (explicit link-close, offline deactivation, revocation, toggle-off, shutdown).
- * Transient `transport-timeout` resets do not trigger this hook.
- */
 export function onDeviceLinkControllerReleased(listener: (peer?: string) => void): () => void {
   controllerReleasedListeners.add(listener);
   return () => {

@@ -1,11 +1,3 @@
-/**
- * Electron-free Git context core (`get`, `get-for-session`, `watch`, `unwatch`).
- *
- * Shared by Desktop (`git-context/ipc.ts`) and the Node Host (`apps/host`).
- * Intentionally excludes PR badges (`pr-refs`, `pr-status`, `mr-status`) and
- * GitHub/GitLab token chains so Host never loads `electron`, `BrowserWindow`,
- * `githubToken.desktop`, or `outbound-fetch.desktop`.
- */
 
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
@@ -57,11 +49,6 @@ export interface GitContextCoreDeps {
   unwatchGraceMs?: number;
   resolveRemoteGitHost?: (remoteHostId: string) => Promise<RemoteGitHost | null>;
   isDeviceLinkInvoke?: () => boolean;
-  /**
-   * Optional account-scope binding for long-lived Desktop watchers.
-   * When supplied, each watch captures the active account push stamp and
-   * late events from invalidated accounts are dropped before broadcasting.
-   */
   watchOwnerScope?: GitContextWatchOwnerScopePort;
 }
 
@@ -72,7 +59,6 @@ export interface ParsedGetForSessionInput {
   requestedRemoteHostId: string | null;
 }
 
-/** Validate and normalize the `git-context:get-for-session` IPC payload. */
 export function parseGetForSessionPayload(payload: unknown): ParsedGetForSessionInput {
   const obj = payload as {
     sessionId?: unknown;
@@ -89,10 +75,6 @@ export function parseGetForSessionPayload(payload: unknown): ParsedGetForSession
   return { sessionId, fallbackWorkingDir, fallbackWorktreePath, requestedRemoteHostId };
 }
 
-/**
- * Resolve the authoritative local/SSH git target from DB session state.
- * Fails closed (`null`) when the session row is missing, mismatched, or DB lookup fails.
- */
 export async function lookupAuthoritativeSessionGitTarget(
   sessionId: string,
   requestedRemoteHostId: string | null,
@@ -125,7 +107,6 @@ export async function lookupAuthoritativeSessionGitTarget(
   }
 }
 
-/** Resolve git context for an already-authorized local or SSH session target. */
 export async function resolveSessionGitContextTarget(
   input: {
     sessionId: string;
@@ -141,9 +122,6 @@ export async function resolveSessionGitContextTarget(
     if (!host) return { workdir: null, head: null, source: null };
     const telemetryPath = await getSessionGitTelemetryCandidateLive(
       input.sessionId,
-      // SSH sessions run through the bash-based remote runtime; a
-      // device-link session without nested SSH probes its controlled
-      // host filesystem and must retain that process platform.
       'linux',
     );
     return resolveRemoteSessionGitDir({
@@ -160,15 +138,12 @@ export async function resolveSessionGitContextTarget(
   });
 }
 
-/**
- * Create Electron-free handlers for `git-context:get`, `get-for-session`,
- * `watch`, and `unwatch`, backed by a dedicated `GitContextService` instance.
- */
 export function createGitContextCore(deps: GitContextCoreDeps) {
   const watchedScopes = new Map<string, DataOwnerBroadcastScope>();
   interface ControllerWatchToken {
     workdir: string;
     released: boolean;
+    consumer: string;
   }
   const GIT_CONTEXT_CONSUMER = 'git-context-core';
 
@@ -205,7 +180,7 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
     if (token.released) return;
     token.released = true;
     if (callUnwatch) {
-      void service.unwatch(token.workdir, GIT_CONTEXT_CONSUMER).catch(() => undefined);
+      void service.unwatch(token.workdir, token.consumer).catch(() => undefined);
     }
   }
 
@@ -280,9 +255,6 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
         if (!deps.watchOwnerScope.isCurrent(scope)) return;
         watchedScopes.set(key, scope);
         await service.watch(key, GIT_CONTEXT_CONSUMER);
-        // If invalidateOwnerWatches()/dispose() ran while `service.watch` awaited,
-        // `service.dispose()` already tore down our entry; avoid calling `unwatch`
-        // on a replacement watch registered by the next account for the same dir.
         if (epoch === ownerEpoch && !deps.watchOwnerScope.isCurrent(scope)) {
           if (watchedScopes.get(key) === scope) watchedScopes.delete(key);
           await service.unwatch(key, GIT_CONTEXT_CONSUMER).catch(() => undefined);
@@ -295,11 +267,6 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
       const dir = requireString(workdir, 'workdir');
       await service.unwatch(dir, GIT_CONTEXT_CONSUMER);
     },
-    /**
-     * Controller-isolated watch with single-release tokens so remote controllers
-     * cannot decrement local window or sibling controller refcounts, and permanent
-     * disconnects or in-flight watch races settle each reference strictly once.
-     */
     async watchForController(controllerId: string, workdir: unknown): Promise<void> {
       if (disposed) return;
       const dir = requireString(workdir, 'workdir');
@@ -311,7 +278,7 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
         if (!deps.watchOwnerScope.isCurrent(scope)) return;
         watchedScopes.set(key, scope);
       }
-      const token: ControllerWatchToken = { workdir: key, released: false };
+      const token: ControllerWatchToken = { workdir: key, released: false, consumer: controllerId };
       let map = controllerWatches.get(controllerId);
       if (!map) {
         map = new Map<string, ControllerWatchToken[]>();
@@ -325,7 +292,7 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
       list.push(token);
 
       try {
-        await service.watch(key, GIT_CONTEXT_CONSUMER);
+        await service.watch(key, controllerId);
       } catch (error) {
         removeControllerToken(controllerId, key, token);
         releaseControllerToken(token, false);
@@ -354,7 +321,7 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
       if (map.size === 0) controllerWatches.delete(controllerId);
       if (!token.released) {
         token.released = true;
-        await service.unwatch(key, GIT_CONTEXT_CONSUMER);
+        await service.unwatch(key, controllerId);
       }
     },
     releaseController,

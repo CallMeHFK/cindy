@@ -1,10 +1,3 @@
-/**
- * Platform ports for the SSH workspace review backend.
- *
- * Desktop binds the Electron SSH pool and remote file browser in
- * `sshReviewBackendPorts.desktop.ts`. The Node Host leaves these ports unbound,
- * so local Git review runs natively while SSH sessions report unavailability.
- */
 
 import type { ExecOpts, ExecResult } from '@cindy/maker-remote-ssh';
 
@@ -40,7 +33,6 @@ const defaultUnboundPorts: SshReviewPlatformPorts = {
 
 let configuredPorts: SshReviewPlatformPorts | null = null;
 
-/** Called by the Desktop composition root to wire Electron SSH review ports. */
 export function configureSshReviewPlatformPorts(ports: SshReviewPlatformPorts): void {
   configuredPorts = ports;
 }

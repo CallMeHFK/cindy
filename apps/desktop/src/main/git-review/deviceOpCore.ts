@@ -1,10 +1,3 @@
-/**
- * Electron-free core for `git-review:remote-op` (read-only Device Link git review).
- *
- * Shared by Desktop (`device-op.ts`) and the Node Host (`apps/host`).
- * Enforces the read-only op allowlist, reuses payload validation parsers, and
- * gzip-compresses/caps responses before hitting the Device Link 2 MiB frame limit.
- */
 
 import { gzip as gzipCb } from 'node:zlib';
 import { promisify } from 'node:util';
@@ -41,20 +34,13 @@ const log = createLogger('git-review/device-op');
 
 const gzipAsync = promisify(gzipCb);
 
-/**
- * 响应的 device-link 上帧预算。量纲对齐 file-browser/device-op 的
- * DEVICE_READ_MAX_JSON_BYTES:relay 单帧 MAX_FRAME_BYTES=2MiB 按 UTF-8 字节判,
- * 用 JSON.stringify 后的字节数覆盖转义膨胀,再给 envelope 留余量。
- */
 export const GIT_REVIEW_MAX_JSON_BYTES = 1_800_000;
 
 export interface GitReviewRemoteOpArgs {
   op: string;
-  /** 与本机 git-review IPC 同形的 payload(sessionId + 结构化查询字段)。 */
   payload: unknown;
 }
 
-/** 成功响应:明文 result 或(超预算时)gzip+base64 的 resultGz,二者互斥。 */
 export type GitReviewRemoteOpResult =
   | { ok: true; result: unknown }
   | { ok: true; resultGz: string }
@@ -94,13 +80,11 @@ function bad(message: string): GitReviewRemoteOpResult {
   return { ok: false, message };
 }
 
-/** 结果编码:明文不超预算 → 原样;超预算 → gzip;gzip 后仍超 → OVERSIZE。 */
 export async function encodeGitReviewRemoteOpResult(result: unknown): Promise<GitReviewRemoteOpResult> {
   const json = JSON.stringify(result);
   if (Buffer.byteLength(json, 'utf8') <= GIT_REVIEW_MAX_JSON_BYTES) {
     return { ok: true, result };
   }
-  // base64 纯 ASCII,字符数 = UTF-8 字节数,JSON 转义零膨胀。
   const gzB64 = (await gzipAsync(Buffer.from(json, 'utf8'))).toString('base64');
   if (gzB64.length <= GIT_REVIEW_MAX_JSON_BYTES) {
     return { ok: true, resultGz: gzB64 };
@@ -126,7 +110,6 @@ function defaultDeviceOpDeps(): GitReviewDeviceOpDeps {
   };
 }
 
-/** Build the read-only remote git-review handler with optional port overrides. */
 export function createGitReviewDeviceOpHandler(
   overrides?: Partial<GitReviewDeviceOpDeps>,
 ): (args: GitReviewRemoteOpArgs) => Promise<GitReviewRemoteOpResult> {
@@ -194,16 +177,12 @@ export function createGitReviewDeviceOpHandler(
       return bad('invalid remote-op args');
     }
     if (!READ_OPS.has(args.op)) {
-      // 未知 / 写 op:确定性拒绝(而非 throw),供控制端做能力探测语义。
       return bad(`unknown op: ${args.op}`);
     }
     try {
       const result = await dispatchRemoteOp(args.op, args.payload);
       return await encodeGitReviewRemoteOpResult(result);
     } catch (err) {
-      // 与本机 handler 同口径:带 [CODE] 标记的错误原样抛(经 invoke error 信封
-      // 到控制端 reject,extractIpcError 可解);其余摘要为结构化 message,
-      // 避免把内部堆栈带回控制端。
       if (err instanceof Error && /\[(INVALID_PARAMS|PRECONDITION_FAILED)\]/.test(err.message)) throw err;
       const message = err instanceof Error ? err.message : String(err);
       if (/\[SSH_[A-Z_]+\]/.test(message)) {

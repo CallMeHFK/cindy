@@ -186,7 +186,10 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:provider-share:received-catalogs',
   'maker:model-catalog:read',
   'maker:git-safety:get',
+  'git-context:get',
   'git-context:get-for-session',
+  'git-context:watch',
+  'git-context:unwatch',
   'git-context:pr-refs:list',
   'git-context:pr-refs:list-all',
   'git-context:pr-refs:manage',
@@ -499,6 +502,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   COMPOSER_DRAFT_CHANGED_CHANNEL,
   'maker:model-favorites:changed',
   'maker:new-maker-worktree-branch:changed',
+  'git-context:changed',
   'maker:session-model-pref:changed',
   'learn:event',
 ]);
