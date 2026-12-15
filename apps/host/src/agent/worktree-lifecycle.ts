@@ -30,10 +30,6 @@ import {
 import { createReadOnlyGitBudget, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { detectCwdForHostRead } from '../../../desktop/src/main/worktree/detectCwd.js';
 import { inventoryWorktree as inventoryWorktreeDirect } from '../../../desktop/src/main/worktree/recoveryArchiveIO.js';
-import {
-  getWorktreeRestoreStatus,
-  restoreWorktreeForSession,
-} from '../../../desktop/src/main/worktree/restore.js';
 import { configureRestoreRecoveryPorts } from '../../../desktop/src/main/worktree/restoreRecoveryPorts.js';
 import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
 import {
@@ -570,28 +566,10 @@ export function createHostWorktreeLifecycle(
       return options.assertWriteAllowed ? withWorktreeGitAdmission(options.assertWriteAllowed, run) : run();
     },
     async getRestoreStatus(sessionId: string) {
-      return getWorktreeRestoreStatus(sessionId);
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Worktree restore status is not available on this Host yet');
     },
     async restoreForSession(sessionId: string) {
-      ensureWriteEntry();
-      try {
-        return await legacyRuntimeGuard(async (isHeld) => {
-          if (!isHeld()) {
-            return {
-              ok: false,
-              reason: 'git-error' as const,
-              detail: 'Windows packaged instance barrier is not held',
-            };
-          }
-          return restoreWorktreeForSession(sessionId);
-        });
-      } catch (error) {
-        return {
-          ok: false,
-          reason: 'git-error' as const,
-          detail: error instanceof Error ? error.message : String(error),
-        };
-      }
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Worktree restore is not available on this Host yet');
     },
     reclaimFailedCreate: (...[sessionId, locator, options]: Parameters<typeof reclaimFailedCreateResidue>) =>
       withWorktreeGitAdmission(options.assertWriteAllowed,
