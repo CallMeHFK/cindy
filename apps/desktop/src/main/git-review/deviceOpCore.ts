@@ -29,7 +29,6 @@ import {
   readReviewMarkdownPreview,
   readReviewSummary,
 } from './readCore.js';
-import { withSessionReviewExecution } from './sshReviewBackend.js';
 import { createSshPreviewReaderDeps } from './sshReviewBackendCore.js';
 import {
   getTurnChangeSets,
@@ -64,7 +63,7 @@ export type GitReviewRemoteOpResult =
 
 export interface GitReviewDeviceOpDeps {
   panelReadDeps: typeof panelReadDeps;
-  withSessionReviewExecution: typeof withSessionReviewExecution;
+  withSessionReviewExecution: <T>(sessionId: string, task: () => Promise<T>) => Promise<T>;
   readReviewData: typeof readReviewData;
   readReviewSummary: typeof readReviewSummary;
   readReviewCommits: typeof readReviewCommits;
@@ -112,7 +111,7 @@ export async function encodeGitReviewRemoteOpResult(result: unknown): Promise<Gi
 function defaultDeviceOpDeps(): GitReviewDeviceOpDeps {
   return {
     panelReadDeps,
-    withSessionReviewExecution: (...args) => withSessionReviewExecution(...args),
+    withSessionReviewExecution: async (_sessionId, task) => task(),
     readReviewData: (...args) => readReviewData(...args),
     readReviewSummary: (...args) => readReviewSummary(...args),
     readReviewCommits: (...args) => readReviewCommits(...args),
