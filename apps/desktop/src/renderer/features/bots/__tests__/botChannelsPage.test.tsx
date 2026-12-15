@@ -2,10 +2,12 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 
 import type {
   BotImConnectionListPayload,
   BotImConnectionView,
+  BotImPluginConnectionView,
 } from '../../../../shared/botImConnection';
 import type { BotProfile } from '../botStore';
 
@@ -19,7 +21,6 @@ vi.mock('@/lib/toast', () => ({ toast: { error: mocks.toastError, success: vi.fn
 vi.mock('qrcode', () => ({ toDataURL: vi.fn(async () => 'data:image/png;base64,qr') }));
 
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
-// The shared-quota rail observes auth; this component fixture has no auth host.
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null }));
 
 vi.mock('react-i18next', () => ({
@@ -103,13 +104,11 @@ function installApi(payload: BotImConnectionListPayload) {
   return api;
 }
 
-/** 群聊小节的 IPC(可选: 旧 preload 没有时整节不显示)。 */
 let groupsApi: {
   listGroups?: ReturnType<typeof vi.fn>;
   setGroupActivation?: ReturnType<typeof vi.fn>;
 } = {};
 
-/** 隐藏任务小节的 IPC(可选: 旧 preload 没有时整节不显示)。 */
 let lanesApi: {
   listLanes?: ReturnType<typeof vi.fn>;
   resetLane?: ReturnType<typeof vi.fn>;
@@ -124,15 +123,245 @@ beforeEach(() => {
   groupsApi = {};
   lanesApi = {};
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  __resetInstalledGhostsStoreForTest();
+});
+
+const pluginId = '_ns__local__acme-chat';
+const acmePlugin = {
+  instanceKey: pluginId,
+  enabled: true,
+  manifest: { id: 'acme-chat', name: 'Acme Adapter', imEntrance: true, imEntranceMetadata: { name: 'Acme Chat' }, agent: { tasks: true, targets: true } },
+};
+const pluginConnection: BotImPluginConnectionView = {
+  id: '111111111111', botId: mia.id, pluginId, name: 'Acme Chat', availability: 'enabled', status: { kind: 'connected' },
+};
+
+function installPluginRoster(ghosts: unknown[]) {
+  const listeners = new Set<(payload: { ghosts: unknown[] }) => void>();
+  Object.assign(window.electronAPI, {
+    ghosts: {
+      listSync: () => ({ ghosts }),
+      onChanged: (listener: (payload: { ghosts: unknown[] }) => void) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    },
+  });
+  return (next: unknown[]) => {
+    ghosts = next;
+    for (const listener of listeners) listener({ ghosts: next });
+  };
+}
 
 async function expandTaskList() {
   fireEvent.click(await screen.findByRole('button', { name: /^bots\.channels\.lanes\.expand:/ }));
 }
 
+async function choosePluginPlatform() {
+  fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
+  const picker = within(screen.getByRole('dialog'));
+  expect(picker.getByRole('heading', { name: 'bots.channels.plugin.platforms' })).toBeTruthy();
+  fireEvent.click(picker.getByRole('button', { name: 'Acme Chat' }));
+  return within(screen.getByRole('dialog'));
+}
+
 describe('BotChannelsPage', () => {
-  // 用户确认的飞书任务折叠合同；既有测试只覆盖打开与重启。
-  // 最小输入：一条连接和一条专线。unit：真实组件点击后列表隐藏，展开保留原记录，无业务写入。
+  it('offers plugin platforms in Add platform and requires an explicit connection', async () => {
+    const api = installApi({ connections: [] });
+    const bindPlugin = vi.fn(async () => ({ connections: [], pluginConnections: [pluginConnection] }));
+    Object.assign(api, { bindPlugin });
+    installPluginRoster([
+      acmePlugin,
+      { ...acmePlugin, instanceKey: 'disabled', enabled: false, manifest: { ...acmePlugin.manifest, name: 'Disabled' } },
+      { ...acmePlugin, instanceKey: 'unapproved', manifest: { ...acmePlugin.manifest, agent: { tasks: true } } },
+    ]);
+    render(<BotChannelsPage bot={mia} />);
+    expect(await screen.findByText('bots.channels.empty:{"name":"Mia"}')).toBeTruthy();
+    expect(screen.queryByText('Acme Chat')).toBeNull();
+    const dialog = await choosePluginPlatform();
+    expect(bindPlugin).not.toHaveBeenCalled();
+    const submit = dialog.getByRole('button', { name: 'bots.channels.plugin.bind.action' }) as HTMLButtonElement;
+    expect(dialog.getByText('bots.channels.plugin.bind.privateAccess:{"name":"Mia"}')).toBeTruthy();
+    fireEvent.change(dialog.getByLabelText('bots.channels.plugin.bind.senderLabel'), { target: { value: 'sender-42' } });
+    expect(submit.disabled).toBe(true);
+    expect(dialog.getByRole('alert').textContent).toBe('bots.channels.plugin.bind.pairRequired');
+    fireEvent.change(dialog.getByLabelText('bots.channels.plugin.bind.routeLabel'), { target: { value: 'account:direct:42' } });
+    fireEvent.click(submit);
+    await screen.findByText('bots.channels.status.connected');
+    expect(bindPlugin).toHaveBeenCalledWith({
+      channel: 'plugin', botId: mia.id, pluginId, ownerSenderId: 'sender-42', ownerRouteKey: 'account:direct:42',
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'bots.channels.add.button' })));
+    expect(within(screen.getByRole('dialog')).queryByRole('button', { name: 'Acme Chat' })).toBeNull();
+  });
+
+  it('offers one-click pairing candidates in the plugin bind dialog with collapsible manual fallback', async () => {
+    const api = installApi({
+      connections: [],
+      pluginPairingCandidates: {
+        [pluginId]: [
+          { label: 'Alice (10001)', senderId: '10001', routeKey: 'acme:dm:10001' },
+        ],
+      },
+    });
+    const bindPlugin = vi.fn(async () => ({
+      connections: [],
+      pluginConnections: [{ ...pluginConnection, ownerSenderId: '10001', ownerRouteKey: 'acme:dm:10001' }],
+    }));
+    Object.assign(api, { bindPlugin });
+    installPluginRoster([acmePlugin]);
+    render(<BotChannelsPage bot={mia} />);
+    await screen.findByText('bots.channels.empty:{"name":"Mia"}');
+    const dialog = await choosePluginPlatform();
+    expect(dialog.queryByLabelText('bots.channels.plugin.bind.senderLabel')).toBeNull();
+    fireEvent.click(dialog.getByRole('radio', { name: /Alice \(10001\)/ }));
+    fireEvent.click(dialog.getByRole('button', { name: 'bots.channels.plugin.bind.manualToggle' }));
+    expect(dialog.getByLabelText<HTMLInputElement>('bots.channels.plugin.bind.senderLabel').value).toBe('10001');
+    expect(dialog.getByLabelText<HTMLInputElement>('bots.channels.plugin.bind.routeLabel').value).toBe('acme:dm:10001');
+    fireEvent.click(dialog.getByRole('button', { name: 'bots.channels.plugin.bind.action' }));
+    await waitFor(() => expect(bindPlugin).toHaveBeenCalledWith({
+      channel: 'plugin',
+      botId: mia.id,
+      pluginId,
+      ownerSenderId: '10001',
+      ownerRouteKey: 'acme:dm:10001',
+    }));
+  });
+
+  it('prefills, saves and clears private chat access on the same connection', async () => {
+    const paired = { ...pluginConnection, ownerSenderId: 'a'.repeat(129), ownerRouteKey: 'r'.repeat(256) };
+    const api = installApi({ connections: [], pluginConnections: [paired] });
+    const bindPlugin = vi.fn(async (input: { ownerSenderId?: string; ownerRouteKey?: string }) => ({
+      connections: [], pluginConnections: [{ ...pluginConnection, ownerSenderId: input.ownerSenderId, ownerRouteKey: input.ownerRouteKey }],
+    }));
+    Object.assign(api, { bindPlugin });
+    installPluginRoster([acmePlugin]);
+    render(<BotChannelsPage bot={mia} />);
+    await screen.findByText('bots.channels.plugin.privateChatConfigured');
+    const openEdit = () => {
+      fireEvent.click(screen.getByRole('button', { name: /^bots\.channels\.plugin\.edit\.title:/ }));
+      const dialog = within(screen.getByRole('dialog'));
+      return {
+        sender: dialog.getByLabelText<HTMLInputElement>('bots.channels.plugin.bind.senderLabel'),
+        route: dialog.getByLabelText<HTMLInputElement>('bots.channels.plugin.bind.routeLabel'),
+        save: dialog.getByRole<HTMLButtonElement>('button', { name: 'bots.channels.plugin.edit.action' }),
+      };
+    };
+    let { sender, route, save } = openEdit();
+    expect(sender.value).toBe(paired.ownerSenderId);
+    expect(route.value).toBe(paired.ownerRouteKey);
+    expect(save.disabled).toBe(true);
+    const validSender = 'b'.repeat(128);
+    fireEvent.change(sender, { target: { value: validSender } });
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const target = { channel: 'plugin', botId: mia.id, pluginId, connectionId: pluginConnection.id };
+    expect(bindPlugin).toHaveBeenLastCalledWith({ ...target, ownerSenderId: validSender, ownerRouteKey: paired.ownerRouteKey });
+
+    ({ sender, route, save } = openEdit());
+    expect(sender.value).toBe(validSender);
+    expect(route.value).toBe(paired.ownerRouteKey);
+    fireEvent.change(sender, { target: { value: '' } });
+    expect(save.disabled).toBe(true);
+    fireEvent.change(route, { target: { value: '' } });
+    fireEvent.click(save);
+    await screen.findByText('bots.channels.plugin.privateChatUnconfigured');
+    expect(bindPlugin).toHaveBeenLastCalledWith(target);
+    expect(api.remove).not.toHaveBeenCalled();
+    expect(screen.getByText('bots.channels.status.connected')).toBeTruthy();
+  });
+
+  it('opens plugin settings from the connection dialog without saving', async () => {
+    const api = installApi({ connections: [] });
+    const bindPlugin = vi.fn();
+    Object.assign(api, { bindPlugin });
+    installPluginRoster([acmePlugin]);
+    render(<BotChannelsPage bot={mia} />);
+    const dialog = await choosePluginPlatform();
+    fireEvent.click(dialog.getByRole('button', { name: 'bots.channels.plugin.bind.openSettings' }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/plugins?ghost=' + encodeURIComponent(pluginId));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(bindPlugin).not.toHaveBeenCalled();
+  });
+
+  it('keeps plugin lanes and recovery actions visible through disable, uninstall and re-enable', async () => {
+    const lane = { sessionId: 'plugin/session', kind: 'group', name: 'Design room', state: 'idle',
+      chatId: 'room', threadId: null, lastActivityAt: null, contextMessageCount: 0 };
+    const initial = { connectionId: pluginConnection.id, lanes: [lane] };
+    lanesApi = {
+      listLanes: vi.fn(async () => initial),
+      resetLane: vi.fn(async () => initial),
+      archiveLane: vi.fn(async () => ({ ...initial, lanes: [] })),
+    };
+    const api = installApi({ connections: [], pluginConnections: [pluginConnection] });
+    Object.assign(api, { bindPlugin: vi.fn() });
+    const publishRoster = installPluginRoster([acmePlugin]);
+    render(<BotChannelsPage bot={mia} />);
+    await expandTaskList();
+    fireEvent.click(await screen.findByRole('button', { name: /^Design room/ }));
+    expect(mocks.navigate).toHaveBeenLastCalledWith('/cc-agent/plugin%2Fsession');
+    expect(lanesApi.listLanes).toHaveBeenCalledWith({ id: pluginConnection.id });
+    fireEvent.click(screen.getByRole('button', { name: /^bots\.channels\.lanes\.resetAria:/ }));
+    await waitFor(() => expect(lanesApi.resetLane).toHaveBeenCalledWith({ id: pluginConnection.id, sessionId: lane.sessionId }));
+    await screen.findByRole('status');
+    fireEvent.click(screen.getByRole('button', { name: /^bots\.channels\.lanes\.archiveAria:/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.sessionMenu.archived' }));
+    expect(lanesApi.archiveLane).toHaveBeenCalledWith({ id: pluginConnection.id, sessionId: lane.sessionId });
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Design room/ })).toBeNull());
+
+    function publish(availability: BotImPluginConnectionView['availability']) {
+      api.list.mockResolvedValue({ connections: [], pluginConnections: [{ ...pluginConnection, availability }] });
+      act(() => publishRoster(availability === 'uninstalled' ? [] : [{ ...acmePlugin, enabled: availability === 'enabled' }]));
+    }
+    publish('disabled');
+    expect(await screen.findByText('bots.channels.plugin.disabled')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.channels.plugin.settings' }));
+    expect(mocks.navigate).toHaveBeenLastCalledWith(`/plugins?ghost=${encodeURIComponent(pluginId)}`);
+    publish('uninstalled');
+    expect(await screen.findByText('bots.channels.plugin.uninstalled')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.channels.plugin.find' }));
+    expect(mocks.navigate).toHaveBeenLastCalledWith('/plugins');
+    publish('enabled');
+    expect(await screen.findByText('bots.channels.status.connected')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^bots\.channels\.removeAria:/ }));
+    await waitFor(() => expect(api.remove).toHaveBeenCalledWith({ id: pluginConnection.id }));
+    expect(await screen.findByText('bots.channels.empty:{"name":"Mia"}')).toBeTruthy();
+    expect(screen.queryByText('bots.channels.status.connected')).toBeNull();
+  });
+
+  it.each([false, true])('coalesces Feishu status changes for the owning companion only (owner=%s)', async ownsFeishu => {
+    const api = installApi({ connections: [] });
+    const getPersonalChannel = vi.fn(async ({ channel }: { channel: string }) => ({
+      channel, companionBotId: channel === 'feishu' && ownsFeishu ? mia.id : null,
+    }));
+    Object.assign(api, { getPersonalChannel });
+    const getHook = vi.fn(async () => ({ hook: {} }));
+    const getState = vi.fn(async () => ({ hasSecret: true, service: 'lark', appId: 'cli_0123456789abcdef' }));
+    const listeners = new Set<() => void>();
+    const onStatusChange = (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    };
+    Object.assign(window.electronAPI, { hookControl: { get: getHook }, feishuBot: { getState, onStatusChange } });
+    const emit = () => { for (const listener of listeners) listener(); };
+    const page = render(<BotChannelsPage bot={mia} />);
+    await act(async () => {});
+    expect(getPersonalChannel).toHaveBeenCalledTimes(5);
+    expect(getHook).toHaveBeenCalledTimes(1);
+    expect(getState).toHaveBeenCalledTimes(ownsFeishu ? 1 : 0);
+
+    await act(async () => { emit(); emit(); emit(); });
+    expect(getPersonalChannel).toHaveBeenCalledTimes(5);
+    expect(getHook).toHaveBeenCalledTimes(1);
+    expect(getState).toHaveBeenCalledTimes(ownsFeishu ? 2 : 0);
+    page.unmount();
+    expect(listeners.size).toBe(0);
+  });
+
   it('starts collapsed, expands and restores only this connection task list without changing sessions', async () => {
     lanesApi = {
       listLanes: vi.fn(async () => ({ connectionId: 'a1b2c3d4e5f6', lanes: [
@@ -156,8 +385,6 @@ describe('BotChannelsPage', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  // 测试价值: 真实列表点击应打开普通任务页, 旧覆盖只有重启; 最小输入为一条渠道记录。
-  // unit: 校验路由与副作用, 不需真实飞书连接。
   it('opens each IM record in the ordinary task page without restarting it', async () => {
     const lanes = ['owner-dm', 'group', 'topic', 'guest-dm'].map((kind) => ({
       sessionId: `s/${kind}`, kind, chatId: '-1001', threadId: 'thread-1', name: kind,
@@ -213,8 +440,6 @@ describe('BotChannelsPage', () => {
     );
   });
 
-  // 已确认的归档功能：真实列表按钮应调用本连接的归档 IPC，行内二次确认后移出、失败恢复，不打开确认窗。
-  // 现有测试只有 reset；最小输入一条专线。unit：可观察列表结果和错误提示。
   it.each(['done', 'failed'] as const)('archives a channel task with %s outcome', async (outcome) => {
     const lanes = [{ sessionId: 's-topic', kind: 'topic', chatId: 'group', threadId: 'topic', name: 'Release room', state: 'idle', lastActivityAt: null, contextMessageCount: 0 }];
     mocks.confirm.mockResolvedValue(false);
@@ -250,7 +475,6 @@ describe('BotChannelsPage', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  // SessionItem 的行内确认合同：误触不写入，4s 超时 / 点击外部撤销，允许列表归档失败后恢复。
   it.each(['outside', 'timeout'] as const)('dismisses inline archive confirmation on %s without changing the task', async (reason) => {
     const lanes = [{ sessionId: 's-topic', kind: 'topic', chatId: 'group', threadId: 'topic', name: 'Release room', state: 'idle', lastActivityAt: null, contextMessageCount: 0 }];
     lanesApi = {
@@ -276,7 +500,6 @@ describe('BotChannelsPage', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // 归档与既有 20 秒轮询竞态；最小输入为归档期间迟到的旧列表，旧测试没有在途读取。
   it('does not restore an archived task when an older list request arrives late', async () => {
     const lanes = [{ sessionId: 's-topic', kind: 'topic', chatId: 'group', threadId: 'topic', name: 'Release room', state: 'idle', lastActivityAt: null, contextMessageCount: 0 }];
     let finishOldRead!: (value: { connectionId: string; lanes: typeof lanes }) => void;
@@ -470,7 +693,6 @@ describe('BotChannelsPage', () => {
     expect(existing.textContent).toContain('@mia_bot');
     expect(within(dialog).queryByLabelText('bots.channels.add.telegram.tokenLabel')).toBeNull();
 
-    // Entering new credentials stays one click away.
     fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.add.source.manual' }));
     expect(within(dialog).getByLabelText('bots.channels.add.telegram.tokenLabel')).toBeTruthy();
     fireEvent.click(existing);
@@ -487,7 +709,6 @@ describe('BotChannelsPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('radio', { name: /bots\.channels\.platform\.feishu/ }));
-    // 表单不再收 App ID / Secret: 拉起扫码授权, 凭证只在 main 落成连接。
     expect(within(dialog).queryByLabelText('bots.channels.add.feishu.appIdLabel')).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', { name: 'settings.feishuBot.qr.begin' }));
     await waitFor(() =>
@@ -502,8 +723,25 @@ describe('BotChannelsPage', () => {
     expect(screen.getByRole('dialog')).toBe(dialog);
   });
 
-  // Maintainer review on #11994: a handshake that only timed out says "connection timed out,
-  // try again", keeps what was typed, and the next click retries the same input to connected.
+  it('reserves bleed padding and suppresses horizontal overflow in the Feishu dialog scroller', async () => {
+    installApi({ connections: [] });
+    render(<BotChannelsPage bot={mia} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('radio', { name: /bots\.channels\.platform\.feishu/ }));
+
+    const beginButton = within(dialog).getByRole('button', { name: 'settings.feishuBot.qr.begin' });
+    const scroller = beginButton.closest('.overflow-y-auto');
+    expect(scroller).toBeTruthy();
+    expect(scroller?.classList.contains('overflow-x-hidden')).toBe(true);
+    expect(scroller?.classList.contains('px-1')).toBe(true);
+    expect(scroller?.classList.contains('pb-1')).toBe(true);
+    expect(scroller?.classList.contains('pt-1')).toBe(true);
+    expect(scroller?.classList.contains('-mx-1')).toBe(true);
+    expect(scroller?.classList.contains('-mb-1')).toBe(true);
+  });
+
   it('keeps a timed-out Telegram bot in the form and connects on the next try without re-entering it', async () => {
     const api = installApi({ connections: [] });
     api.add.mockRejectedValueOnce(
@@ -561,7 +799,6 @@ describe('BotChannelsPage', () => {
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.platform.feishu' }));
     const existing = await within(dialog).findByRole('radio', { name: /bots\.channels\.add\.source\.existing/ });
-    // 默认复用设置页的机器人: 不出现扫码入口。
     expect(within(dialog).queryByRole('button', { name: 'settings.feishuBot.qr.begin' })).toBeNull();
     fireEvent.click(
       within(dialog).getByRole('radio', { name: 'bots.channels.add.source.manualFeishu' }),
@@ -603,7 +840,6 @@ describe('BotChannelsPage with a window API that is not identity-stable', () => 
   it('reads the connection list once, however often it renders', async () => {
     const list = vi.fn(async () => ({ connections: [connection()] }));
     Object.assign(window, { electronAPI: {
-      // A harness or proxying bridge hands out a fresh object per access.
       get botImConnection() { return { list, onChanged: () => () => undefined }; },
     } });
     render(<BotChannelsPage bot={mia} />);
@@ -614,7 +850,6 @@ describe('BotChannelsPage with a window API that is not identity-stable', () => 
 });
 
 describe('BotChannelsPage for a teammate on another computer', () => {
-  /** The page talks to the other computer's API only; this window's own API must stay untouched. */
   function renderRemote(api: Record<string, unknown>, channels: Partial<BotSettingsTarget['channels']> = {}) {
     const own = installApi({ connections: [] });
     const target = {
@@ -651,8 +886,6 @@ describe('BotChannelsPage for a teammate on another computer', () => {
     expect(own.remove).not.toHaveBeenCalled();
   });
 
-  // The merge combines archive with target-specific APIs. A remote target must
-  // never borrow this computer's archive capability or write to its connections.
   it.each([false, true])('uses only the target archive capability (supported=%s)', async (supported) => {
     const lane = { sessionId: 'remote-lane', kind: 'group', chatId: 'remote-group', name: 'Remote room',
       state: 'idle', lastActivityAt: null, contextMessageCount: 0 };
@@ -733,8 +966,6 @@ describe('BotChannelsPage for a teammate on another computer', () => {
     expect(screen.queryByRole('button', { name: 'bots.channels.officialX.bind' })).toBeNull();
   });
 
-  // Same rule as this computer's X card: once a teammate handles X questions, the risk names the
-  // teammate's memory and directories; before that, X tasks use the default project of the X connection.
   it.each([
     [null, 'settings.remoteControl.hook.x.guide.riskWorkdirBody'],
     ['bot-1', 'bots.channels.officialX.riskBody'],
@@ -748,7 +979,6 @@ describe('BotChannelsPage for a teammate on another computer', () => {
     expect(within(card).getByText('settings.remoteControl.hook.x.guide.riskPublicBody')).toBeTruthy();
     expect(within(card).getByText(riskKey)).toBeTruthy();
     expect(within(card).getByText('settings.remoteControl.hook.x.guide.withdrawBody')).toBeTruthy();
-    // The questions run on the teammate's computer, so the usage line names it instead of "this device".
     expect(within(card).getByText(/settings\.remoteControl\.hook\.x\.guide\.usageBodyOnDevice:.*Studio/)).toBeTruthy();
     expect(within(card).queryByText('settings.remoteControl.hook.x.guide.usageBody')).toBeNull();
   });
@@ -767,7 +997,6 @@ describe('BotChannelsPage for a teammate on another computer', () => {
   });
 });
 
-// Tier 1: the existing connection must open a populated editor, never add/remove to change a port.
 it.each([false, true])('edits iMessage settings with a blank password and refreshes groups (existing group: %s)', async existingGroup => {
   const payload = { connections: [connection({ channel: 'imessage' })] };
   let saved = false;

@@ -12,7 +12,8 @@ import type { CardRoute } from '../im/feishu/taskCards.js';
 const deliveryReasons = [
   'SILENT', 'CONFIRM', 'UNSUPPORTED', 'CARD_SCHEDULE_UNSUPPORTED', 'INVALID_ARGS', 'BINDING_MISMATCH', 'BOUND_SCOPE_UNAVAILABLE',
   'NOT_CHAT_MEMBER', 'RATE_LIMITED', 'IDEMPOTENCY_CONFLICT', 'CARD_UNAVAILABLE', 'CARD_PERMISSION_MISSING_STORE_APP',
-  'CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_PERSONAL_APP', 'UNKNOWN', 'FAILED', 'CONNECTION',
+  'CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_PERSONAL_APP',
+  'CARD_GROUP_PERMISSION_MISSING_ORG_APP', 'CARD_GROUP_PERMISSION_MISSING_STORE_APP', 'UNKNOWN', 'FAILED', 'CONNECTION',
 ] as const;
 const knownReasons = new Set<string>(deliveryReasons);
 export type DeliveryReason = typeof deliveryReasons[number] | `FEISHU_${number}`;
@@ -21,6 +22,9 @@ function isReason(value: unknown): value is DeliveryReason {
 }
 function reasonText(reason: string) {
   if (!isReason(reason)) return imText('scheduler.feishuDelivery.FAILED');
+  if (reason === 'CARD_GROUP_PERMISSION_MISSING_ORG_APP' || reason === 'CARD_GROUP_PERMISSION_MISSING_STORE_APP') {
+    return imText('scheduler.feishuDelivery.api', { code: '99991672' });
+  }
   if (reason.startsWith('FEISHU_')) return imText('scheduler.feishuDelivery.api', { code: reason.slice(7) });
   return imText('scheduler.feishuDelivery.' + (reason === 'CARD_SCHEDULE_UNSUPPORTED' ? 'UNSUPPORTED' : reason));
 }
@@ -32,6 +36,7 @@ export interface RunDelivery {
 export function reasonOf(err: unknown): DeliveryReason {
   const code = err instanceof Error ? err.message : '';
   if (isReason(code)) return code;
+  if (code === 'CARD_SCHEDULE_TOPIC_UNAVAILABLE') return 'BOUND_SCOPE_UNAVAILABLE';
   if (err instanceof Error && err.name === 'FeishuApiError') {
     const apiCode = (err as Error & { code?: number }).code;
     return typeof apiCode === 'number' && Number.isSafeInteger(apiCode) ? `FEISHU_${apiCode}` : 'UNKNOWN';
@@ -74,7 +79,6 @@ function ledger<T>(name: string, cap: number, valid: (value: unknown) => boolean
     log: createLogger('scheduled-feishu-delivery'),
     normalize(raw) {
       const stored = (raw as { entries?: Entry<T>[] }).entries;
-      // Newer clients may retain more history. Authorization files keep their strict limit.
       const entries = name === 'runs' && Array.isArray(stored) && stored.length > cap ? stored.slice(-cap) : stored;
       if (!Array.isArray(entries) || entries.length > cap || entries.some(e => !e || !/^[a-f0-9]{64}$/.test(e.key) || !valid(e.value)))
         throw new Error('Invalid delivery ledger');
@@ -94,27 +98,45 @@ const runs = ledger<RunDelivery>('runs', 1024, value => !!value && typeof value 
     return (key === 'text' || key === 'card') && (v === 'sent' || typeof v === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(v));
   }));
 let cachedGrants: { identity: string; entries: Map<string, Grant> } | undefined;
-export function readScheduleGrant(id: string) {
-  // The ledger writer atomically replaces its file. Recheck identity on every send,
-  // including changes by another process. Only the bounded no-follow reader loads grants.
+export type ScheduleGrantLookup = { readable: true; grant?: Grant } | { readable: false };
+
+export function inspectScheduleGrant(id: string): ScheduleGrantLookup {
   try {
     const path = ownerScopedUserDataPath('scheduled-feishu-grants.json');
-    const stat = lstatSync(path, { bigint: true });
-    if (!stat.isFile()) return;
+    let stat;
+    try {
+      stat = lstatSync(path, { bigint: true });
+    } catch (error) {
+      return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? { readable: true } : { readable: false };
+    }
+    if (!stat.isFile()) return { readable: true };
     const identity = JSON.stringify([path, activeOwnerScopeKey(), String(stat.ino), String(stat.ctimeNs), String(stat.mtimeNs), String(stat.size)]);
     if (cachedGrants?.identity !== identity) {
       const snapshot = grants.inspect();
-      if (snapshot.status !== 'ready') return;
+      if (snapshot.status !== 'ready') return { readable: false };
       cachedGrants = { identity, entries: new Map(snapshot.value.entries.map(entry => [entry.key, entry.value])) };
     }
-    return cachedGrants.entries.get(digest(id));
-  } catch { return; }
+    return { readable: true, grant: cachedGrants.entries.get(digest(id)) };
+  } catch {
+    return { readable: false };
+  }
+}
+
+export function readScheduleGrant(id: string) {
+  const lookup = inspectScheduleGrant(id);
+  return lookup.readable ? lookup.grant : undefined;
 }
 export function grantForTarget(schedule: Schedule) {
   const grant = readScheduleGrant(schedule.id);
   return grant && (!grant.target || schedule.targetSessionId && grant.target === digest(schedule.targetSessionId)) ? grant : undefined;
 }
-export async function writeScheduleGrant(id: string, fingerprint: string | null, check: () => void, targetSessionId?: string) {
+export async function writeScheduleGrant(
+  id: string,
+  fingerprint: string | null,
+  check: () => void,
+  targetSessionId?: string,
+  options?: { assertWritable?: () => void },
+) {
   const key = digest(id);
   let obsolete: Set<string> | undefined;
   const before = grants.inspect();
@@ -129,7 +151,61 @@ export async function writeScheduleGrant(id: string, fingerprint: string | null,
     const entries = value.entries.filter(e => e.key !== key && !obsolete?.has(e.value.generation)).slice(fingerprint ? -1023 : -1024);
     if (fingerprint) entries.push({ key, value: { fingerprint, generation: randomUUID(), ...(targetSessionId && { target: digest(targetSessionId) }) } });
     return { set: { entries } };
-  }, { assertCurrent: check });
+  }, { assertCurrent: check, assertWritable: options?.assertWritable });
+}
+
+export async function retargetScheduleGrants(
+  previousSessionId: string,
+  nextSessionId: string,
+  scheduleIds: readonly string[],
+  options?: { assertCurrent?: () => void; assertWritable?: () => void },
+): Promise<number> {
+  if (!previousSessionId || !nextSessionId || previousSessionId === nextSessionId || scheduleIds.length === 0) return 0;
+  const targetKeys = new Set(scheduleIds.map(id => digest(id)));
+  const previousDigest = digest(previousSessionId);
+  const nextDigest = digest(nextSessionId);
+  const before = grants.inspect();
+  if (before.status !== 'ready' || !before.value.entries.some(e => targetKeys.has(e.key) && e.value.target === previousDigest)) {
+    return 0;
+  }
+  let updated = 0;
+  await grants.commitAtomic(({ value }) => {
+    updated = 0;
+    const entries = value.entries.map(entry => {
+      if (!targetKeys.has(entry.key) || entry.value.target !== previousDigest) return entry;
+      updated += 1;
+      return { key: entry.key, value: { ...entry.value, target: nextDigest } };
+    });
+    return updated > 0 ? { set: { entries } } : {};
+  }, { assertCurrent: options?.assertCurrent, assertWritable: options?.assertWritable });
+  return updated;
+}
+
+export interface OrphanGrantSweep {
+  pruned: number;
+  settled: boolean;
+}
+
+export async function pruneOrphanScheduleGrants(check: () => void, limit = 16): Promise<OrphanGrantSweep> {
+  const before = grants.inspect();
+  if (before.status !== 'ready') return { pruned: 0, settled: false };
+  if (before.value.entries.length === 0) return { pruned: 0, settled: true };
+  check();
+  const owner = getCurrentDbClientSnapshot();
+  const db = owner?.client.drizzle;
+  if (!db) return { pruned: 0, settled: false };
+  const live = new Set((await db.select({ id: schedules.id }).from(schedules)).map(row => digest(row.id)));
+  if (owner !== getCurrentDbClientSnapshot()) throw new Error('CARD_ACCOUNT_CHANGED');
+  const stale = new Set(before.value.entries
+    .filter(entry => !live.has(entry.key))
+    .slice(0, limit)
+    .map(entry => entry.value.generation));
+  if (stale.size === 0) return { pruned: 0, settled: true };
+  check();
+  await grants.commitAtomic(({ value }) => ({
+    set: { entries: value.entries.filter(entry => !stale.has(entry.value.generation)) },
+  }), { assertCurrent: check, assertWritable: check });
+  return { pruned: stale.size, settled: stale.size < limit };
 }
 export async function saveRunDelivery(id: string, result: RunDelivery, check: () => void) {
   const key = digest(id);

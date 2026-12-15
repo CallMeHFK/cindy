@@ -421,11 +421,6 @@ export function getSystemPathBlocklistWithRealpaths(): readonly string[] {
   return (cachedSystemPathBlocklistWithRealpaths ??= buildSystemPathBlocklistWithRealpaths());
 }
 
-// Lazy singleton of buildSensitiveMediaBlocklist(): the set is stable for the
-// app lifetime and building it touches disk (realpath for firmlink coverage).
-// Shared by every consumer that serves/exports arbitrary local or SSH paths
-// (xdt-file protocol handler, device-link media fetch, remote-file-service)
-// so they enforce one identical boundary.
 let cachedSensitiveMediaBlocklist: readonly string[] | null = null;
 export function getSensitiveMediaBlocklist(): readonly string[] {
   return (cachedSensitiveMediaBlocklist ??= buildSensitiveMediaBlocklist());

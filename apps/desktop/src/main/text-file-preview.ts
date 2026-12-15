@@ -51,7 +51,6 @@ export interface ReadTextFilePreviewOptions {
   canServeFileTransfer?: boolean;
 }
 
-/** Keep envelope/codec metadata outside the body budget; count UTF-8 JSON, not characters. */
 export function textFilePreviewResult(bytes: Buffer, allowFileTransfer: boolean): TextFilePreviewResult {
   const metadata = { size: bytes.byteLength, limitMb: TEXT_PREVIEW_LIMIT_MB };
   if (bytes.byteLength > TEXT_PREVIEW_MAX_BYTES)

@@ -1,15 +1,16 @@
 /// <reference lib="dom" />
+import type { TransportCloseReceipt } from './client.js';
 import { MAX_FRAME_BYTES } from './protocol.js';
 import type { DirectRuntime, DirectRuntimeEvents, DirectRuntimeSession, DirectRuntimeCloseReason } from './directNegotiation.js';
 
-/** Data-only WebRTC, shared by Electron and the isolated Mobile WebView. No STUN/TURN:
- * host candidates try the LAN, and the existing authenticated relay is the fallback.
- * Binary fragments preserve UTF-8 (including surrogate pairs) across 16 KiB SCTP limits.
- * A local traffic observer owns closing the peer connection after its final reading. */
 export function createDirectRtcRuntime(observe?: (pc: RTCPeerConnection) => () => void): DirectRuntime {
-  return { create(_id: string, events: DirectRuntimeEvents): DirectRuntimeSession {
+  return { create(_id: string, events: DirectRuntimeEvents): DirectRuntimeSession & Partial<TransportCloseReceipt> {
     const pc = new RTCPeerConnection({ iceServers: [] });
     const closePeer = observe?.(pc) ?? (() => pc.close());
+    let confirm!: () => void;
+    let refuse!: (error: Error) => void;
+    const executorClosed = observe ? undefined : new Promise<void>((resolve, reject) => { confirm = resolve; refuse = reject; });
+    void executorClosed?.catch(() => {});
     let dc: RTCDataChannel | undefined;
     let closed = false;
     let receiveBytes = 0;
@@ -25,7 +26,14 @@ export function createDirectRtcRuntime(observe?: (pc: RTCPeerConnection) => () =
       clearTimeout(bufferTimer);
       parts = [];
       dc?.close();
-      closePeer();
+      try {
+        closePeer();
+      } finally {
+        if (executorClosed) {
+          if (pc.signalingState === 'closed') confirm();
+          else refuse(new Error('DISCONNECT_UNVERIFIED'));
+        }
+      }
       events.closed(reason);
     };
     const scheduleBufferReport = () => {
@@ -46,7 +54,6 @@ export function createDirectRtcRuntime(observe?: (pc: RTCPeerConnection) => () =
         || channel.maxRetransmits !== null || channel.maxPacketLifeTime !== null) { channel.close(); return; }
       dc = channel;
       dc.binaryType = 'arraybuffer';
-      // Always report the final zero, including messages smaller than a low-water mark.
       dc.bufferedAmountLowThreshold = 0;
       dc.onopen = () => { if (!closed) events.open(); };
       dc.onclose = () => close();
@@ -94,6 +101,7 @@ export function createDirectRtcRuntime(observe?: (pc: RTCPeerConnection) => () =
       return pc.localDescription.sdp;
     };
     return {
+      executorClosed,
       async offer() {
         bind(pc.createDataChannel('device-link-v1', { ordered: true }));
         return gather(await pc.createOffer());
@@ -115,8 +123,6 @@ export function createDirectRtcRuntime(observe?: (pc: RTCPeerConnection) => () =
             frame.set(bytes.subarray(offset, end), 1);
             dc.send(frame.buffer);
           }
-          // Report ongoing drain while busy, then stop at zero. Never notify synchronously
-          // from send(): native bridges and the reliable sender must commit their sequence first.
           scheduleBufferReport();
         } catch (error) { close(); throw error; }
       },

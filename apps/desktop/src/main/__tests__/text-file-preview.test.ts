@@ -10,8 +10,6 @@ import {
   textFilePreviewResult,
 } from '../text-file-preview';
 
-// Unit: the IPC response builder must not put a legal 4–10 MiB preview into a
-// 4 MiB device message. No earlier test covered UTF-8/JSON expansion or opt-in.
 describe('text preview response', () => {
   it.each([
     Buffer.alloc(4 * 1024 * 1024, 97),
