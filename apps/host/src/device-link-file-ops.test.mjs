@@ -1,21 +1,4 @@
-/*
- * Test value (engineering-conventions §3.2)
- * - Production entry and observable result: `createHostDeviceLink` over the real loopback relay
- *   (`startClassicDeviceLinkRelay`); an authorized same-account controller invokes all 4 file/path
- *   channels (`text-file:read-preview`, `fs:resolve-path`, `maker:scan-at-resources`,
- *   `file-browser:remote-op`) plus `fs-watch:<workdir>` subscribe/unsubscribe, observing exact
- *   Desktop-compatible wire payloads, security rejections, oversize/gzip negotiation, and
- *   coexistence plan A profile-hold write refusal.
- * - Bug/rule basis: architecture-invariants §5 requires both Desktop and Node Host launchers to
- *   wire shared business cores; previously these 4 allowlisted channels returned NOT_FOUND on Host.
- * - Existing coverage gap: Desktop `deviceOp.test.ts` / `pathResolver.test.ts` / `text-file-preview.test.ts`
- *   do not exercise the Node Host `createHostDeviceLink` assembly, Host `caps` flags (no OSS/dirExport),
- *   `fs-watch` graceful no-op, or `profileHold` write refusal on `file-browser:remote-op`.
- * - Minimal failing input: invoking each of the 4 channels against `createHostDeviceLink` before
- *   wiring fails with NOT_FOUND; mutating ops during a profile hold must fail with
- *   `HOST_PROFILE_IN_USE_BY_DESKTOP` while reads stay allowed.
- * - Tier: integration (real loopback relay + temporary profile/workdir under os.tmpdir()); runs in ~1s.
- */
+ 
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -35,6 +18,7 @@ import {
 } from '@cindy/device-link';
 import { createHostDeviceLink } from './device-link.ts';
 import { createHostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
+import { scanAtResourcesCore } from '../../desktop/src/main/maker-ipc/scanAtResourcesCore.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { commitVolatileAppSession } from '../../desktop/src/main/appSessionState.ts';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
@@ -47,12 +31,12 @@ import {
 } from '../../desktop/src/main/text-file-preview.ts';
 import { startClassicDeviceLinkRelay } from './test-support/classic-device-link-relay.mjs';
 
-// Event-driven online wait avoids timer polling while bounding hangs.
+
 const waitUntilOnline = (host, controller, onlineListeners) =>
   new Promise((resolve, reject) => {
     const isOnline = () => host.state().status === 'online' && controller.getStatus() === 'online';
     if (isOnline()) return resolve();
-    // real-wait: fail-safe deadline guard for loopback relay WebSocket handshake
+    
     const timer = setTimeout(() => {
       cleanup();
       reject(new Error('Timed out waiting for Host file-ops test condition'));
@@ -129,7 +113,6 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${columns.join(',')})`);
   }
   const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
-  setCurrentDbClient(db, 'host-file-ops-owner');
 
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'controller'] });
   let held = null;
@@ -192,6 +175,13 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
     isSessionClaimed: async () => false,
     subscribe: () => () => {},
     disableShareAvailability: async () => {},
+    atContext: () => ({
+      scan: async (kind, input) => {
+        if (!activeMaker) return { success: false, error: 'Agent runtime is unavailable', items: [], truncated: false };
+        return scanAtResourcesCore(activeMaker, kind, input, { log: { debug() {}, info() {}, warn() {}, error() {} } });
+      },
+      usage: async () => ({}),
+    }),
     profileHold: () => held,
     fileOps: {
       getMaker: () => activeMaker,
@@ -218,6 +208,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
   });
 
   await host.setEnabled(true);
+  setCurrentDbClient(db, 'host-file-ops-owner');
   controller.start();
   await waitUntilOnline(host, controller, onlineListeners);
   await controller.openLink('host', {
@@ -228,7 +219,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
 
   const invoke = (channel, args) => controller.invoke('host', { channel, args });
 
-  // 1. text-file:read-preview
+  
   await t.test('text-file:read-preview reads allowed files and enforces path/size/transfer boundaries', async () => {
     const ok = await invoke('text-file:read-preview', [{ filePath: previewFile }]);
     assert.equal(ok.ok, true, JSON.stringify(ok));
@@ -263,7 +254,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
       fs.rmSync(evilLink, { force: true });
     }
 
-    // Non-regular files (directory and writerless FIFO) are rejected promptly without hanging.
+    
     const dirRes = await invoke('text-file:read-preview', [{ filePath: workdir }]);
     assert.equal(dirRes.ok, true);
     assert.equal(dirRes.result.success, false);
@@ -287,7 +278,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
     assert.equal(missing.result.success, false);
     assert.equal(missing.result.reason, 'not_found');
 
-    // Oversize (> 10 MiB): rejected via stat without reading full file.
+    
     const hugeFile = path.join(workdir, 'huge.txt');
     const fh = fs.openSync(hugeFile, 'w');
     try {
@@ -305,7 +296,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
     });
     fs.rmSync(hugeFile, { force: true });
 
-    // Over Host inline budget with allowFileTransfer: true -> returns structured oversize (never transferRequired).
+    
     const mediumFile = path.join(workdir, 'medium-transfer.txt');
     fs.writeFileSync(mediumFile, 'a'.repeat(1_900_000));
     const transfer = await invoke('text-file:read-preview', [{ filePath: mediumFile, allowFileTransfer: true }]);
@@ -320,7 +311,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
     fs.rmSync(mediumFile, { force: true });
   });
 
-  // 2. fs:resolve-path
+  
   await t.test('fs:resolve-path resolves direct files, directories, and nested workspace suffixes while blocking system paths', async () => {
     const direct = await invoke('fs:resolve-path', [{ href: 'hello.txt', workingDir: workdir }]);
     assert.equal(direct.ok, true, JSON.stringify(direct));
@@ -359,7 +350,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
     assert.deepEqual(malformed.result, { status: 'none', candidates: [] });
   });
 
-  // 3. maker:scan-at-resources
+  
   await t.test('maker:scan-at-resources merges Claude project agents, enforces engine boundary, and handles errors', async () => {
     const claudeRes = await invoke('maker:scan-at-resources', ['claude-code', { workingDir: workdir }]);
     assert.equal(claudeRes.ok, true, JSON.stringify(claudeRes));
@@ -392,7 +383,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
     }
   });
 
-  // 4. file-browser:remote-op
+  
   await t.test('file-browser:remote-op supports CRUD, gzip/oversize, security checks, and graceful fs-watch no-op', async () => {
     const caps = await invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [{ op: 'caps', workdir }]);
     assert.equal(caps.ok, true, JSON.stringify(caps));
@@ -406,14 +397,14 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
       folderAttachment: false,
     });
 
-    // Desktop-only media/export ops fail closed with REMOTE_UNSUPPORTED.
+    
     for (const op of ['fileUrl', 'exportFileStart', 'exportFileStatus', 'exportDirStart', 'exportDirStatus']) {
       const unsupported = await invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [{ op, workdir, relPath: 'hello.txt' }]);
       assert.equal(unsupported.ok, true);
       assert.deepEqual(unsupported.result, { ok: false, message: 'REMOTE_UNSUPPORTED' });
     }
 
-    // CRUD happy paths
+    
     const listed = await invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [{ op: 'listDir', workdir, relPath: '' }]);
     assert.equal(listed.ok, true, JSON.stringify(listed));
     assert.ok(listed.result.some((entry) => entry.name === 'hello.txt' && entry.type === 'file'));
@@ -433,7 +424,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
     assert.equal(readPlain.result.ok, true);
     assert.equal(readPlain.result.data.content, 'plain content');
 
-    // contentGz write + corrupt contentGz rejection
+    
     const gzText = 'compressed-line\n'.repeat(500);
     const writtenGz = await invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [
       { op: 'writeFile', workdir, relPath: 'notes.md', contentGz: gzipSync(Buffer.from(gzText, 'utf8')).toString('base64') },
@@ -449,7 +440,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
     assert.deepEqual(badGz.result, { ok: false, message: 'invalid contentGz' });
     assert.equal(fs.readFileSync(path.join(workdir, 'notes.md'), 'utf8'), gzText);
 
-    // Oversize (> 1.8 MiB JSON) without acceptGzip -> OVERSIZE; with acceptGzip -> gzip+base64.
+    
     const bigText = 'A'.repeat(1_850_000);
     fs.writeFileSync(path.join(workdir, 'big-compressible.txt'), bigText);
     const noGz = await invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [
@@ -469,7 +460,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
     assert.equal(gunzipSync(Buffer.from(withGz.result.data.content, 'base64')).toString('utf8'), bigText);
     fs.rmSync(path.join(workdir, 'big-compressible.txt'), { force: true });
 
-    // createFolder, renameEntry, stat, deleteEntry
+    
     const folder = await invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [{ op: 'createFolder', workdir, relPath: 'sub' }]);
     assert.equal(folder.ok, true);
     assert.equal(folder.result.ok, true);
@@ -493,7 +484,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
     assert.deepEqual(deleted.result, { ok: true });
     assert.equal(fs.existsSync(path.join(workdir, 'sub')), false);
 
-    // Security: invalid/missing/file workdir rejected with exact IPC error codes.
+    
     const invalidWd = await invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [{ op: 'listDir', workdir: '   ' }]);
     assert.equal(invalidWd.ok, false);
     assert.match(invalidWd.error.message, /\[REMOTE_WORKDIR_INVALID\]/);
@@ -508,7 +499,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
     assert.equal(fileWd.ok, false);
     assert.match(fileWd.error.message, /\[REMOTE_WORKDIR_NOT_DIRECTORY\]/);
 
-    // Security: path traversal cannot read or mutate files outside workdir.
+    
     const escapeRead = await invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [
       { op: 'readFile', workdir, relPath: '../outside-secret.txt' },
     ]);
@@ -534,20 +525,20 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
       fs.rmSync(escapeLink, { force: true });
     }
 
-    // fs-watch subscribe / unsubscribe degrades gracefully as a silent no-op on Host v1.
+    
     const sub = await invoke('device-link:subscribe', [{ topics: [`fs-watch:${workdir}`] }]);
     assert.equal(sub.ok, true, JSON.stringify(sub));
     const unsub = await invoke('device-link:unsubscribe', [{ topics: [`fs-watch:${workdir}`] }]);
     assert.equal(unsub.ok, true, JSON.stringify(unsub));
   });
 
-  // 5. Coexistence plan A (profileHold): reads stay allowed, writes are refused.
+  
   await t.test('profileHold keeps read-only channels/ops allowed and refuses all file-browser write ops', async () => {
     held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: desktop holds profile';
     try {
-      // Read-only channels stay allowed while held.
+      
       const preview = await invoke('text-file:read-preview', [{ filePath: previewFile }]);
-      assert.equal(preview.ok, true);
+      assert.equal(preview.ok, true, JSON.stringify(preview));
       assert.equal(preview.result.success, true);
 
       const resolved = await invoke('fs:resolve-path', [{ href: 'hello.txt', workingDir: workdir }]);
@@ -558,7 +549,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
       assert.equal(scanned.ok, true);
       assert.equal(scanned.result.success, true);
 
-      // Read-only file-browser ops stay allowed while held.
+      
       for (const readArgs of [
         { op: 'caps', workdir },
         { op: 'listDir', workdir, relPath: '' },
@@ -569,7 +560,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
         assert.equal(res.ok, true, `read op ${readArgs.op} should succeed while held: ${JSON.stringify(res)}`);
       }
 
-      // All write ops in file-browser:remote-op must be refused while held without touching disk.
+      
       const beforeContent = fs.readFileSync(previewFile, 'utf8');
       for (const writeArgs of [
         { op: 'writeFile', workdir, relPath: 'hello.txt', content: 'mutated-while-held' },
@@ -589,7 +580,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
       held = null;
     }
 
-    // Once released, write ops succeed again.
+    
     const createdAfterRelease = await invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [
       { op: 'createFile', workdir, relPath: 'after-release.txt' },
     ]);

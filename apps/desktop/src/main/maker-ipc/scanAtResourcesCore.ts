@@ -22,7 +22,7 @@ export interface ScanAtResourcesResponse {
 export type ScanAtResourcesMakerPort = Pick<Maker, 'scanAtResources' | 'listCustomizations'>;
 
 export interface ScanAtResourcesOptions {
-  /** Desktop-only pre-scan hook (e.g. preparePaletteProjectSkillLinks); skipped on remote invokes. */
+   
   beforeScan?: (workingDir: unknown) => Promise<unknown>;
   log?: { warn(message: string, err?: unknown): void };
 }
@@ -32,10 +32,7 @@ function parseScanAgentKind(value: unknown): AgentKind {
   throwIpcError('INVALID_PARAMS', 'agentKind required');
 }
 
-/**
- * Shared `maker:scan-at-resources` handler body used by both Desktop main and Node Host.
- * Zero Electron dependencies; preserves the `{ success, items, truncated, error? }` wire contract.
- */
+ 
 export async function scanAtResourcesCore(
   maker: ScanAtResourcesMakerPort,
   agentKind: unknown,
