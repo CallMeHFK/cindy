@@ -294,6 +294,7 @@ async function createObservabilityFixture(t) {
               contextWindow: 200_000,
               contextWindowMax: 1_000_000,
               contextWindowVerified: true,
+              efforts: [],
             },
           ],
           pi: [
@@ -303,6 +304,7 @@ async function createObservabilityFixture(t) {
               contextWindow: 200_000,
               contextWindowMax: 1_000_000,
               contextWindowVerified: true,
+              efforts: [],
             },
           ],
           codex: [
@@ -312,6 +314,7 @@ async function createObservabilityFixture(t) {
               contextWindow: 128_000,
               contextWindowMax: 256_000,
               contextWindowVerified: true,
+              efforts: [],
             },
           ],
         },
@@ -401,6 +404,7 @@ async function createObservabilityFixture(t) {
         listBackgroundTasks: () => [],
         countPendingWakeContinuations: () => 0,
         isTurnRunning: () => false,
+        getUsageSnapshot: () => ({ contextTokens: 9_000, contextWindow: 200_000 }),
         compactSession: async (instructions, beforeDelivery) => {
           await beforeDelivery?.();
           if (instructions) {
@@ -471,6 +475,7 @@ async function createObservabilityFixture(t) {
     admitLocalRoute: async () => {},
     hub,
     persistMessage: async () => {},
+    pendingHandoff: { set() {}, readGeneration: () => 0 },
   });
 
   const taskRestore = createHostTaskRestore({
@@ -716,7 +721,7 @@ async function createObservabilityFixture(t) {
   };
 }
 
-test('read-only Maker observability channels work and stay allowed while profile is held', async (t) => {
+test('read-only Maker observability channels answer during profile hold except history reads', async (t) => {
   const f = await createObservabilityFixture(t);
 
   const realDateNow = Date.now;
@@ -753,9 +758,14 @@ test('read-only Maker observability channels work and stay allowed while profile
     const historyQuery = await f.invoke(DL_HISTORY_QUERY_CHANNEL, [
       { tool: 'list_sessions', args: { limit: 10 } },
     ]);
-    assert.equal(historyQuery.ok, true);
-    assert.equal(historyQuery.result.ok, true);
-    assert.ok(historyQuery.result.sessions.some((s) => s.id === 'sess-cc'));
+    if (holdReason === null) {
+      assert.equal(historyQuery.ok, true, JSON.stringify(historyQuery.error));
+      assert.equal(historyQuery.result.ok, true);
+      assert.ok(historyQuery.result.sessions.some((s) => s.id === 'sess-cc'));
+    } else {
+      assert.equal(historyQuery.ok, false);
+      assert.match(historyQuery.error.message, /\[PERMISSION_DENIED\] Device history access expired/);
+    }
 
     const memoryStatus = await f.invoke(MAKER_INVOKE.MEMORY_GET, ['claude-code']);
     assert.equal(memoryStatus.ok, true);
@@ -800,7 +810,7 @@ test('read-only Maker observability channels work and stay allowed while profile
 
   const badHistoryTool = await f.invoke(DL_HISTORY_QUERY_CHANNEL, [{ tool: 'drop_table', args: {} }]);
   assert.equal(badHistoryTool.ok, false);
-  assert.match(badHistoryTool.error.message, /\[INVALID_PARAMS\]/);
+  assert.deepEqual(badHistoryTool.error, { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] Device history unavailable' });
 
   const badMemoryAgent = await f.invoke(MAKER_INVOKE.MEMORY_GET, ['unknown-agent']);
   assert.equal(badMemoryAgent.ok, false);
@@ -981,8 +991,8 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
   assert.equal(acpCompactOk.ok, true, JSON.stringify(acpCompactOk.error));
   assert.deepEqual(acpCompactOk.result, { tokensBefore: 9_000, tokensAfter: 2_500, noop: false });
   const acpCompactUnsupported = await f.invoke(MAKER_INVOKE.COMPACT_SESSION, ['sess-acp', 'focus']);
-  assert.equal(acpCompactUnsupported.ok, false);
-  assert.match(acpCompactUnsupported.error.message, /\[UNSUPPORTED_CAPABILITY\]/);
+  assert.equal(acpCompactUnsupported.ok, true, JSON.stringify(acpCompactUnsupported));
+  assert.deepEqual(acpCompactUnsupported.result, { noop: true });
 
   const now = Date.now();
   await f.database.drizzle.insert(sessions).values([
