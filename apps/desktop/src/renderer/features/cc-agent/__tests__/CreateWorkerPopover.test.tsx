@@ -1157,6 +1157,80 @@ describe('CreateWorkerPopover', () => {
     expect(canvas.getAllByRole('button', { name: 'Schedule buddy' })).toHaveLength(1);
   });
 
+  it.each(['direct', 'blank role'] as const)('saves a local companion from a %s draft', async (entry) => {
+    const owner = 'save-team-companion-role';
+    setUpNewTaskFavorites(owner);
+    const api = window.electronAPI;
+    const companion = { id: 'schedule-bot', name: 'Schedule buddy', status: 'active' };
+    window.electronAPI = { ...api, localDb: { ...api.localDb, bots: { list: async () => [companion] } } } as typeof api;
+    await ensureBotProfilesLoaded(true);
+    onTestFinished(async () => {
+      window.electronAPI = { ...api, localDb: { ...api.localDb, bots: { list: async () => [] } } } as unknown as typeof api;
+      await ensureBotProfilesLoaded(true);
+      window.electronAPI = api;
+    });
+    const legacy = await saveOrcaTeamFavorite(owner, {
+      name: 'Existing favorite',
+      members: [{ role: 'developer', botId: companion.id, agent: 'codex', model: '', providerId: null }],
+    });
+    expect(legacy.ok).toBe(true);
+    const editDraft: WorkerTeamDraft | undefined = entry === 'blank role' ? {
+      members: [{ id: 'blank', values: { ...createWorkerDraft(false), selectedRole: null, customRole: '  ' } }],
+      pinnedDevices: [], customRoles: [],
+    } : undefined;
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()} projectSelectionEnabled={false}
+      teamEnable={{ leadName: 'Lead', newTask: {}, editDraft, onSubmit: vi.fn() }} />);
+    const canvas = () => within(screen.getByTestId('worker-team-canvas'));
+    if (entry === 'direct') {
+      await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+      const picker = within(await screen.findByRole('dialog', { name: 'orca.teamView.addMember' }));
+      await user.click(picker.getByRole('radio', { name: companion.name }));
+      await user.click(picker.getByRole('button', { name: 'orca.teamView.addMember' }));
+    } else {
+      await user.click(canvas().getByRole('button', { name: 'orca.teamView.chooseRole' }));
+      const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+      await user.click(settings.getByRole('radio', { name: companion.name }));
+    }
+    const nav = within(screen.getByRole('navigation'));
+    await user.click(nav.getByRole('button', { name: 'orca.teamView.favorites.saveNew' }));
+    const stored = () => listOrcaTeamFavorites(owner).find(({ name }) => name === companion.name);
+    expect(stored()?.members).toMatchObject([{ role: companion.name, botId: companion.id }]);
+    const favorite = nav.getByRole('button', { name: companion.name });
+    const modified = () => within(favorite).queryByText('orca.teamView.favorites.modified');
+    expect(modified()).toBeNull();
+
+    if (entry === 'direct') {
+      await user.click(canvas().getByRole('button', { name: 'orca.teamView.addMember' }));
+      await user.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.reviewer.name' }));
+      expect(modified()).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: 'orca.teamView.favorites.update' }));
+      expect(stored()?.members.map(({ role }) => role)).toEqual([companion.name, 'reviewer']);
+      expect(modified()).toBeNull();
+      await user.click(canvas().getByRole('button', { name: companion.name }));
+      const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+      await user.click(settings.getByRole('radio', { name: 'orca.createWorker.plainWorker' }));
+      expect(settings.getByRole('button', { name: 'orca.teamView.changeRole' }).textContent)
+        .toBe('orca.createWorker.templates.reviewer.name');
+      expect(modified()).toBeTruthy();
+      await user.click(within(favorite.parentElement!).getByRole('button', { name: 'orca.teamView.favorites.renameNamed' }));
+      await user.click(screen.getByRole('button', { name: 'orca.teamView.favorites.restore' }));
+      expect(modified()).toBeNull();
+    }
+    const legacyFavorite = nav.getByRole('button', { name: 'Existing favorite' });
+    await user.click(legacyFavorite);
+    expect(within(legacyFavorite).queryByText('orca.teamView.favorites.modified')).toBeNull();
+    expect(screen.getByText('orca.teamView.favorites.saved')).toBeTruthy();
+    await user.click(canvas().getByRole('button', { name: 'orca.teamView.addMember' }));
+    await user.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.reviewer.name' }));
+    await user.click(screen.getByRole('button', { name: 'orca.teamView.favorites.update' }));
+    expect(listOrcaTeamFavorites(owner).find(({ name }) => name === 'Existing favorite')?.members.map(({ role }) => role))
+      .toEqual(['developer', 'reviewer']);
+    await user.click(favorite);
+    expect(modified()).toBeNull();
+    expect(screen.getByText('orca.teamView.favorites.saved')).toBeTruthy();
+  });
+
   it.each([
     { previousRole: 'developer', expectedRole: 'developer' },
     { previousRole: null, expectedRole: 'tester' },
@@ -3157,7 +3231,9 @@ describe('CreateWorkerPopover', () => {
       { id: 'explicit', displayName: 'Review buddy', botName: 'Review buddy', modelLabel: 'Selected model', form: { role: 'custom-2', botId: 'bot-2', agent: 'codex' as const, model: 'codex/gpt-5.5', providerId: null, initialTask: '' } },
     ];
     const draft: WorkerTeamDraft = {
-      members: queueMembers.map(({ id }) => ({ id, values: createWorkerDraft(false) })),
+      members: queueMembers.map(({ id }) => ({
+        id, values: { ...createWorkerDraft(false), initialTask: id === 'own' ? 'Check the draft' : '' },
+      })),
       pinnedDevices: [],
       customRoles: [],
     };
@@ -3205,6 +3281,22 @@ describe('CreateWorkerPopover', () => {
     }
     render(<Harness />);
     expect(screen.getByTestId('worker-team-local-device').closest('.worker-team-members')?.getAttribute('data-local-columns')).toBe('1');
+    const canvasStatus = (name: string, id: string, status: string) => {
+      const canvas = within(screen.getByTestId('worker-team-canvas'));
+      const member = canvas.getByRole('button', { name, description: /orca\.teamProgress\.status\./ });
+      const label = `orca.teamProgress.status.${status}`;
+      expect(member.getAttribute('aria-describedby')?.split(' ')).toContain(`${id}-status`);
+      const accessibleStatus = within(member).getByText(label);
+      expect(accessibleStatus.classList.contains('sr-only')).toBe(true);
+      const indicator = accessibleStatus.parentElement!;
+      expect(indicator.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+      expect(indicator.getAttribute('title')).toBe('');
+      expect(indicator.tabIndex).toBe(-1);
+      return indicator;
+    };
+    await waitFor(() => canvasStatus('Writing buddy', 'own', 'creating'));
+    expect(screen.getByRole('button', { name: 'Writing buddy' }).getAttribute('title')).toBe('Check the draft');
+    canvasStatus('Review buddy', 'explicit', 'pending');
     expect(screen.queryByRole('region', { name: 'orca.teamView.anotherComputer' })).toBeNull();
     const single = screen.getByRole<HTMLButtonElement>('radio', { name: 'orca.teamMode.single' });
     const team = screen.getByRole<HTMLButtonElement>('radio', { name: 'orca.teamMode.team' });
@@ -3232,6 +3324,9 @@ describe('CreateWorkerPopover', () => {
     expect(rows[0].textContent).not.toContain('Incorrect fallback model');
     expect(rows[1].textContent).toContain('Review buddy');
     expect(rows[1].textContent).toContain('Selected model');
+    await user.hover(canvasStatus('Writing buddy', 'own', 'created'));
+    expect((await screen.findByRole('tooltip')).textContent).toBe('orca.teamProgress.status.created');
+    expect(within(rows[0]).getByText('orca.teamProgress.status.created').classList.contains('sr-only')).toBe(false);
     expect(screen.getByText('orca.newTaskTeam.firstMessageSent')).toBeTruthy();
 
     await user.click(screen.getByRole('button', { name: 'orca.teamView.close' }));
