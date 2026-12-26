@@ -198,7 +198,6 @@ import {
   forgetPluginEventStatus,
   onSubscribedEventPluginsChanged,
   onPluginEventSubscriptionsChanged,
-  pluginEventSourceStatus,
   setPluginRuntimeProbe,
   subscribedEventPluginIds,
 } from '../scheduler-host/webhook/pluginEvents.js';
@@ -839,10 +838,10 @@ import { projectVisibleGhostUnread, selectRevokedGhostUnreadIds } from './ghostU
 import {
   getGhostControlPointInfo,
   listGhostControlPointCandidates,
-  listGhostEventSourceCandidates,
   listGhostPickerModels,
   listGhostUiPrompts,
   publishedRouteModelsForGhost,
+  resolveGhostEventSourceCandidates,
 } from './ghostRuntimeQueriesCore.js';
 import { GhostConfirmSlot } from './confirmSlot.js';
 import { RemoteGhostCallTracker } from './remoteGhostCallBase.js';
@@ -4059,7 +4058,7 @@ export const routeGhostNewTask = createGhostNewTaskRouter({
 });
 
 export function ghostEventSourceCandidates(): GhostEventSourceCandidate[] {
-  return listGhostEventSourceCandidates(availableGhosts(), (plugin) => pluginEventSourceStatus(plugin).state);
+  return resolveGhostEventSourceCandidates(availableGhosts());
 }
 
 export function ghostControlPointCandidates(point: GhostControlPointId): GhostControlPointCandidate[] {

@@ -124,6 +124,7 @@ export interface HostSchedulerPorts extends TaskPorts {
     captureHome(botId: string): Promise<{ assertCurrent(): void } | 'elsewhere' | null>;
   };
   provisionDedicatedSession?: SchedulerMcpDeps['provisionDedicatedSession'];
+  pluginEventSources?: SchedulerMcpDeps['pluginEventSources'];
   readyWaitMs?: number;
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   getGroupChatService?: () => GroupChatAgentService | null | undefined;
@@ -873,8 +874,9 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     mcp: {
       getScheduler, listModels, supportsScheduleDesktopNotification, hookScript,
       ...(ports.provisionDedicatedSession ? { provisionDedicatedSession: ports.provisionDedicatedSession } : {}),
+      ...(ports.pluginEventSources ? { pluginEventSources: ports.pluginEventSources } : {}),
     } satisfies
-      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>,
+      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession' | 'pluginEventSources'>,
     resumeInterruptedScheduleRun(sessionId: string, enqueuePrompt: Parameters<typeof host.resumeInterruptedScheduleRun>[1]) {
       if (stopping || !host.getSchedulerIfInitialized()) return null;
       assertActive();

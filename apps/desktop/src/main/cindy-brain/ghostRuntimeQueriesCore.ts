@@ -20,6 +20,7 @@ import {
   findInstalledGhostByInstanceId,
   installedGhostStoragePart,
 } from '../../shared/pluginIdentity.js';
+import { pluginEventSourceStatus } from '../scheduler-host/webhook/pluginEvents.js';
 
 export interface GhostUiPromptSummary {
   id: string;
@@ -119,4 +120,8 @@ export function listGhostEventSourceCandidates(
         })),
       };
     });
+}
+
+export function resolveGhostEventSourceCandidates(ghosts: readonly InstalledGhost[]): GhostEventSourceCandidate[] {
+  return listGhostEventSourceCandidates(ghosts, (plugin) => pluginEventSourceStatus(plugin).state);
 }

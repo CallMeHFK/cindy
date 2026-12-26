@@ -214,6 +214,43 @@ test('Node reports an unavailable scheduler as unsupported by the execution envi
   } finally { service.close(); confirmations.close(); }
 });
 
+test('Node Host exposes plugin event sources to cindy_scheduler when the plugin runtime provides them', async () => {
+  const ghost = { enabled: true, dir: '/fixture/automation', approvedHostToolGroups: ['scheduler'],
+    approval: { state: 'approved', revision: 'r1' }, manifest: { schemaVersion: 3, id: 'automation', name: 'Automation',
+      version: '1.0.0', kind: 'chip', entry: 'main.js', agent: { hostTools: ['scheduler'] } } };
+  const database = { drizzle: {} };
+  setCurrentDbClient(database, 'owner');
+  const confirmations = createHostConfirmations({ current: () => true });
+  const sources = [{ plugin: 'eval-lab', name: 'Eval Lab', state: 'listening',
+    events: [{ type: 'eval.batch.completed', name: 'Batch completed', fields: ['batchId', 'status'] }] }];
+  const create = pluginEventSources => createHostToolService({ profileDir: '/fixture', ownerId: 'owner', current: () => true,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), getGhost: () => ghost, getSession: () => undefined,
+    confirmations, t: key => key,
+    scheduler: { getScheduler: () => ({ list: async () => [], get: async () => null }),
+      ...(pluginEventSources ? { pluginEventSources } : {}) } });
+  const tools = service => service.providers.find(p => p.name === 'cindy_scheduler').toHostTools({
+    agentKind: 'codex', workingDir: '/fixture', sessionId: 's0' });
+  const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
+  const without = create();
+  const withSources = create(async () => sources);
+  const withoutTools = tools(without);
+  const withTools = tools(withSources);
+  try {
+    assert.equal(withTools.describe('schedule_list_event_sources')?.name, 'schedule_list_event_sources');
+    assert.equal(withoutTools.describe('schedule_list_event_sources'), undefined);
+    const result = body(await withSources.request('automation', { type: 'host-tool-request', server: 'cindy_scheduler',
+      tool: 'schedule_list_event_sources', args: {} }, () => true));
+    assert.deepEqual(result, { ok: true, data: { sources } });
+  } finally {
+    await withoutTools.close();
+    await withTools.close();
+    without.close();
+    withSources.close();
+    confirmations.close();
+    clearCurrentDbClient(database);
+  }
+});
+
 test('Node plugin scheduler calls keep the Desktop shell-command boundary and hand the checked definition to the engine', async () => {
   const database = { drizzle: {} };
   setCurrentDbClient(database, 'owner');

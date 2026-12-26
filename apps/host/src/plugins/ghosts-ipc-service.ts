@@ -61,9 +61,9 @@ import {
 import {
   getGhostControlPointInfo,
   listGhostControlPointCandidates,
-  listGhostEventSourceCandidates,
   listGhostPickerModels,
   listGhostUiPrompts,
+  resolveGhostEventSourceCandidates,
   type GhostUiPromptSummary,
 } from '../../../desktop/src/main/cindy-brain/ghostRuntimeQueriesCore.js';
 import { handleGhostSetupStatusRequest } from '../../../desktop/src/main/cindy-brain/ghostSetupStatus.js';
@@ -101,7 +101,6 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { getTeamByWorkerSession } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
 import { getSessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { createLogger, type Logger } from '../../../desktop/src/main/logger.js';
-import { pluginEventSourceStatus } from '../../../desktop/src/main/scheduler-host/webhook/pluginEvents.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { createHostPluginRuntime } from './runtime.js';
 
@@ -611,10 +610,7 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
 
     listEventSources(locale?: SupportedLocale): GhostEventSourceCandidate[] {
       const runtime = requireRuntime();
-      return listGhostEventSourceCandidates(
-        runtime.availableGhostsReadOnly({ locale }),
-        (plugin) => pluginEventSourceStatus(plugin).state,
-      );
+      return resolveGhostEventSourceCandidates(runtime.availableGhostsReadOnly({ locale }));
     },
 
     getFileOpener(ghostId: string): { declared: boolean; enabled: boolean } {
